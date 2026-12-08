@@ -1,0 +1,196 @@
+// REST-API v1 – Administration
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { q, json, getSetting, setSetting, backup } from '../db.js';
+import { HttpError, badRequest, sendBuffer } from '../http.js';
+import { hashPassword } from '../crypto.js';
+import { validatePassword, createApiKey, createAgent } from '../auth.js';
+import { config } from '../config.js';
+import { getCarrier, impl } from '../carriers/index.js';
+import { listClients, clientRow, listAccounts, saveAccount, loadAccount, stationRow } from '../services/masterdata.js';
+import { ctxFor } from '../services/shipments.js';
+import { testPrinter } from '../services/printing.js';
+import { listRates, rateRow } from '../services/rates.js';
+import { getMailSettings, saveMailSettings, sendMail } from '../services/mail.js';
+import { hasPdftoppm } from '../docs/zpl.js';
+import { audit } from '../log.js';
+import { str } from '../util.js';
+
+const A = { role: 'admin' };
+const DRIVERS = ['raw-tcp', 'command', 'browser', 'zebra-browser-print', 'agent', 'file'];
+
+function addressOf(a = {}) {
+  const out = {};
+  for (const k of ['name1', 'name2', 'name3', 'street', 'houseNo', 'addressExtra', 'postalCode', 'city', 'state', 'country', 'contact', 'phone', 'email']) {
+    const v = str(a[k]); if (v) out[k] = v;
+  }
+  if (out.country) out.country = out.country.toUpperCase();
+  return out;
+}
+
+export function registerAdmin(r) {
+  // --- Mandanten ----------------------------------------------------------------
+  r.get('/api/v1/admin/clients', A, () => listClients());
+  const clientData = (b) => {
+    if (!str(b.code) || !str(b.name)) throw badRequest('Kürzel und Name sind Pflicht');
+    return { code: str(b.code, 20), name: str(b.name, 100), sender: addressOf(b.sender), return_address: addressOf(b.returnAddress), settings: b.settings || {}, active: b.active !== false };
+  };
+  r.post('/api/v1/admin/clients', A, ({ user, body }) => { const id = q.insert('clients', clientData(body)); audit(user, 'mandant.anlegen', 'client', id, body); return clientRow(q.get('SELECT * FROM clients WHERE id = ?', id)); });
+  r.put('/api/v1/admin/clients/:id', A, ({ user, params, body }) => { q.update('clients', +params.id, clientData(body)); audit(user, 'mandant.aendern', 'client', params.id, body); return clientRow(q.get('SELECT * FROM clients WHERE id = ?', +params.id)); });
+  r.delete('/api/v1/admin/clients/:id', A, ({ user, params }) => {
+    if (q.get('SELECT 1 FROM shipments WHERE client_id = ? LIMIT 1', +params.id)) { q.run('UPDATE clients SET active = 0 WHERE id = ?', +params.id); audit(user, 'mandant.deaktivieren', 'client', params.id); return { deactivated: true }; }
+    q.run('DELETE FROM clients WHERE id = ?', +params.id); audit(user, 'mandant.loeschen', 'client', params.id); return { deleted: true };
+  });
+
+  // --- Frachtführer-Konten ------------------------------------------------------
+  r.get('/api/v1/admin/accounts', A, () => listAccounts());
+  r.post('/api/v1/admin/accounts', A, ({ user, body }) => { const id = saveAccount(body); audit(user, 'konto.anlegen', 'account', id, { carrier: body.carrier, mode: body.mode, name: body.name }); return listAccounts().find(a => a.id === id); });
+  r.put('/api/v1/admin/accounts/:id', A, ({ user, params, body }) => { saveAccount(body, +params.id); audit(user, 'konto.aendern', 'account', params.id, { mode: body.mode, name: body.name }); return listAccounts().find(a => a.id === +params.id); });
+  r.delete('/api/v1/admin/accounts/:id', A, ({ user, params }) => {
+    if (q.get("SELECT 1 FROM shipments WHERE carrier_account_id = ? AND status = 'created' LIMIT 1", +params.id)) throw badRequest('Es gibt noch offene Sendungen – erst Tagesabschluss machen oder Konto deaktivieren');
+    q.run('UPDATE carrier_accounts SET active = 0 WHERE id = ?', +params.id);
+    audit(user, 'konto.deaktivieren', 'account', params.id);
+    return { ok: true };
+  });
+  r.post('/api/v1/admin/accounts/:id/test', A, async ({ params }) => {
+    const acc = loadAccount(+params.id);
+    try { return await impl(acc).testConnection(ctxFor(acc)); }
+    catch (e) { return { ok: false, message: e.message }; }
+  });
+
+  // --- Drucker ------------------------------------------------------------------
+  r.get('/api/v1/admin/printers', A, () => q.all('SELECT p.*, a.name AS agent_name FROM printers p LEFT JOIN print_agents a ON a.id = p.agent_id ORDER BY p.name').map(p => ({ ...p, config: json(p.config, {}) })));
+  const printerData = (b) => {
+    if (!str(b.name)) throw badRequest('Name fehlt');
+    if (!DRIVERS.includes(b.driver)) throw badRequest('Unbekannter Treiber');
+    if (!['ZPL', 'PDF'].includes(b.language)) throw badRequest('Sprache muss ZPL oder PDF sein');
+    if (b.driver === 'agent' && !b.agentId) throw badRequest('Für den Treiber „Druckagent“ einen Agenten wählen');
+    if (b.driver === 'raw-tcp' && !str(b.config?.host)) throw badRequest('IP-Adresse/Hostname fehlt');
+    if (b.driver === 'command' && !str(b.config?.command)) throw badRequest('Druckbefehl fehlt');
+    if (b.driver === 'file' && !str(b.config?.directory)) throw badRequest('Verzeichnis fehlt');
+    return { name: str(b.name, 80), driver: b.driver, language: b.language, dpi: [203, 300, 600].includes(+b.dpi) ? +b.dpi : 203, config: b.config || {}, agent_id: b.driver === 'agent' ? +b.agentId : null, active: b.active !== false };
+  };
+  r.post('/api/v1/admin/printers', A, ({ user, body }) => { const id = q.insert('printers', printerData(body)); audit(user, 'drucker.anlegen', 'printer', id, body); return { id }; });
+  r.put('/api/v1/admin/printers/:id', A, ({ user, params, body }) => { q.update('printers', +params.id, printerData(body)); audit(user, 'drucker.aendern', 'printer', params.id, body); return { ok: true }; });
+  r.delete('/api/v1/admin/printers/:id', A, ({ user, params }) => { q.run('DELETE FROM printers WHERE id = ?', +params.id); audit(user, 'drucker.loeschen', 'printer', params.id); return { ok: true }; });
+  r.post('/api/v1/admin/printers/:id/test', A, async ({ user, params }) => ({ print: [await testPrinter(+params.id, user)] }));
+
+  // --- Packplätze ---------------------------------------------------------------
+  r.get('/api/v1/admin/stations', A, () => q.all('SELECT * FROM stations ORDER BY name').map(stationRow));
+  const stationData = (b) => {
+    if (!str(b.name)) throw badRequest('Name fehlt');
+    return { name: str(b.name, 60), client_id: b.clientId || null, label_printer_id: b.labelPrinterId || null, document_printer_id: b.documentPrinterId || null, settings: b.settings || {}, active: b.active !== false };
+  };
+  r.post('/api/v1/admin/stations', A, ({ user, body }) => { const id = q.insert('stations', stationData(body)); audit(user, 'packplatz.anlegen', 'station', id, body); return { id }; });
+  r.put('/api/v1/admin/stations/:id', A, ({ user, params, body }) => { q.update('stations', +params.id, stationData(body)); audit(user, 'packplatz.aendern', 'station', params.id, body); return { ok: true }; });
+  r.delete('/api/v1/admin/stations/:id', A, ({ user, params }) => { q.run('DELETE FROM stations WHERE id = ?', +params.id); q.run('UPDATE users SET station_id = NULL WHERE station_id = ?', +params.id); audit(user, 'packplatz.loeschen', 'station', params.id); return { ok: true }; });
+
+  // --- Benutzer -----------------------------------------------------------------
+  r.get('/api/v1/admin/users', A, () => q.all('SELECT id, username, name, role, client_id, station_id, active, must_change_password, created_at, last_login FROM users ORDER BY username'));
+  r.post('/api/v1/admin/users', A, ({ user, body }) => {
+    if (!/^[\w.@-]{2,40}$/.test(body.username || '')) throw badRequest('Benutzername: 2–40 Zeichen (Buchstaben, Ziffern, . _ - @)');
+    validatePassword(body.password);
+    if (!['admin', 'versand', 'leser'].includes(body.role)) throw badRequest('Ungültige Rolle');
+    if (q.get('SELECT 1 FROM users WHERE username = ?', body.username)) throw badRequest('Benutzername ist schon vergeben');
+    const id = q.insert('users', { username: body.username, name: str(body.name) || '', password_hash: hashPassword(body.password), role: body.role, client_id: body.clientId || null, station_id: body.stationId || null, must_change_password: body.mustChangePassword !== false });
+    audit(user, 'benutzer.anlegen', 'user', id, { username: body.username, role: body.role });
+    return { id };
+  });
+  r.put('/api/v1/admin/users/:id', A, ({ user, params, body }) => {
+    const id = +params.id;
+    if (body.role && !['admin', 'versand', 'leser'].includes(body.role)) throw badRequest('Ungültige Rolle');
+    if (id === user.id && (body.role !== 'admin' || body.active === false)) throw badRequest('Eigene Admin-Rechte können nicht entzogen werden');
+    const row = { name: str(body.name) || '', role: body.role, client_id: body.clientId || null, station_id: body.stationId || null, active: body.active !== false };
+    if (body.password) { validatePassword(body.password); row.password_hash = hashPassword(body.password); row.must_change_password = body.mustChangePassword !== false; q.run('DELETE FROM sessions WHERE user_id = ?', id); }
+    if (body.active === false) q.run('DELETE FROM sessions WHERE user_id = ?', id);
+    q.update('users', id, row);
+    audit(user, 'benutzer.aendern', 'user', id, { role: body.role, active: body.active, passwortNeu: !!body.password });
+    return { ok: true };
+  });
+  r.delete('/api/v1/admin/users/:id', A, ({ user, params }) => {
+    if (+params.id === user.id) throw badRequest('Eigenes Konto kann nicht gelöscht werden');
+    q.run('DELETE FROM users WHERE id = ?', +params.id); audit(user, 'benutzer.loeschen', 'user', params.id); return { ok: true };
+  });
+
+  // --- API-Schlüssel & Druckagenten ---------------------------------------------
+  r.get('/api/v1/admin/apikeys', A, () => q.all('SELECT id, name, prefix, role, client_id, station_id, active, created_at, last_used FROM api_keys ORDER BY id DESC'));
+  r.post('/api/v1/admin/apikeys', A, ({ user, body }) => {
+    if (!str(body.name)) throw badRequest('Name fehlt');
+    const k = createApiKey({ name: str(body.name, 60), role: ['admin', 'versand', 'leser'].includes(body.role) ? body.role : 'versand', clientId: body.clientId || null, stationId: body.stationId || null });
+    audit(user, 'apikey.anlegen', 'api_key', k.id, { name: body.name });
+    return k;
+  });
+  r.delete('/api/v1/admin/apikeys/:id', A, ({ user, params }) => { q.run('UPDATE api_keys SET active = 0 WHERE id = ?', +params.id); audit(user, 'apikey.sperren', 'api_key', params.id); return { ok: true }; });
+  r.get('/api/v1/admin/agents', A, () => q.all('SELECT id, name, prefix, hostname, version, last_seen, active, created_at FROM print_agents ORDER BY name'));
+  r.post('/api/v1/admin/agents', A, ({ user, body }) => {
+    if (!str(body.name)) throw badRequest('Name fehlt');
+    const a = createAgent(str(body.name, 60));
+    audit(user, 'agent.anlegen', 'agent', a.id, { name: body.name });
+    return a;
+  });
+  r.delete('/api/v1/admin/agents/:id', A, ({ user, params }) => { q.run('UPDATE print_agents SET active = 0 WHERE id = ?', +params.id); audit(user, 'agent.sperren', 'agent', params.id); return { ok: true }; });
+
+  // --- Frachtkosten -------------------------------------------------------------
+  r.get('/api/v1/admin/rates', A, () => listRates());
+  const rateData = (b) => {
+    getCarrier(b.carrier);
+    if (!str(b.product) || !str(b.name)) throw badRequest('Produkt und Name sind Pflicht');
+    const zones = (b.zones || []).filter(z => str(z.name));
+    const prices = (b.prices || []).filter(p => p.zone && Number(p.maxWeight) > 0).map(p => ({ zone: p.zone, maxWeight: Number(p.maxWeight), price: Number(p.price) || 0 }));
+    return { carrier: b.carrier, product: b.product, name: str(b.name, 100), zones, prices, surcharges: b.surcharges || {}, currency: str(b.currency) || 'EUR', active: b.active !== false };
+  };
+  r.post('/api/v1/admin/rates', A, ({ user, body }) => { const id = q.insert('rate_tables', rateData(body)); audit(user, 'frachtkosten.anlegen', 'rate', id); return rateRow(q.get('SELECT * FROM rate_tables WHERE id = ?', id)); });
+  r.put('/api/v1/admin/rates/:id', A, ({ user, params, body }) => { q.update('rate_tables', +params.id, { ...rateData(body), updated_at: new Date().toISOString().replace('T', ' ').slice(0, 19) }); audit(user, 'frachtkosten.aendern', 'rate', params.id); return rateRow(q.get('SELECT * FROM rate_tables WHERE id = ?', +params.id)); });
+  r.delete('/api/v1/admin/rates/:id', A, ({ user, params }) => { q.run('DELETE FROM rate_tables WHERE id = ?', +params.id); audit(user, 'frachtkosten.loeschen', 'rate', params.id); return { ok: true }; });
+
+  // --- Einstellungen ------------------------------------------------------------
+  r.get('/api/v1/admin/settings', A, () => {
+    const { passwordSet, ...mail } = getMailSettings();
+    return {
+      general: { weightTolerancePercent: getSetting('weightTolerancePercent', 10), logRetentionDays: getSetting('logRetentionDays', 90), documentRetentionDays: getSetting('documentRetentionDays', 180) },
+      scale: getSetting('scale', { enabled: false, baudRate: 9600, command: '', pattern: '([0-9]+[.,][0-9]+)\\s*kg' }),
+      hotfolder: { enabled: false, mode: 'orders', directory: config.hotfolder, print: true, ...getSetting('hotfolder', {}) },
+      mail: { ...mail, passwordSet },
+    };
+  });
+  r.put('/api/v1/admin/settings', A, ({ user, body }) => {
+    if (body.general) {
+      setSetting('weightTolerancePercent', Math.max(0, Number(body.general.weightTolerancePercent) || 0));
+      setSetting('logRetentionDays', Math.max(7, Number(body.general.logRetentionDays) || 90));
+      setSetting('documentRetentionDays', Math.max(7, Number(body.general.documentRetentionDays) || 180));
+    }
+    if (body.scale) setSetting('scale', body.scale);
+    if (body.hotfolder) {
+      const hf = { ...body.hotfolder };
+      if (hf.directory) hf.directory = path.resolve(hf.directory);
+      setSetting('hotfolder', hf);
+    }
+    if (body.mail) saveMailSettings(body.mail);
+    audit(user, 'einstellungen.aendern', 'settings', null, Object.keys(body));
+    return { ok: true };
+  });
+  r.post('/api/v1/admin/mail/test', A, async ({ body }) => {
+    if (!str(body.to)) throw badRequest('Empfänger fehlt');
+    try { await sendMail({ to: body.to, subject: 'Testnachricht versandzentrale', text: 'Der E-Mail-Versand funktioniert.' }); return { ok: true, message: 'Testmail versendet' }; }
+    catch (e) { return { ok: false, message: e.message }; }
+  });
+
+  // --- System -------------------------------------------------------------------
+  r.get('/api/v1/admin/system', A, async () => {
+    const dbSize = (() => { try { return fs.statSync(config.dbFile).size; } catch { return 0; } })();
+    const counts = Object.fromEntries(['shipments', 'parcels', 'documents', 'app_log', 'comm_log', 'audit_log', 'orders', 'addresses'].map(t => [t, q.get(`SELECT COUNT(*) AS n FROM ${t}`).n]));
+    return {
+      node: process.version, platform: `${os.type()} ${os.release()}`, hostname: os.hostname(), uptimeSec: Math.round(process.uptime()),
+      dataDir: config.dataDir, dbSize, counts, pdftoppm: await hasPdftoppm(), memoryMb: Math.round(process.memoryUsage().rss / 1048576),
+    };
+  });
+  r.get('/api/v1/admin/backup', A, ({ user, res }) => {
+    const file = path.join(os.tmpdir(), `vz-backup-${Date.now()}.db`);
+    backup(file);
+    const buf = fs.readFileSync(file);
+    fs.rmSync(file, { force: true });
+    audit(user, 'backup', 'system');
+    sendBuffer(res, buf, 'application/vnd.sqlite3', `versandzentrale-${new Date().toISOString().slice(0, 10)}.db`, false);
+  });
+}

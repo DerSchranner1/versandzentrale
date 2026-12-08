@@ -1,0 +1,394 @@
+// SQLite über das eingebaute node:sqlite – keine externen Abhängigkeiten
+import { DatabaseSync } from 'node:sqlite';
+import { config } from './config.js';
+
+let db;
+const cache = new Map();
+
+const MIGRATIONS = [
+  // 1: Grundschema
+  `
+  CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+  CREATE TABLE clients (
+    id INTEGER PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    sender TEXT NOT NULL DEFAULT '{}',          -- Absenderadresse (JSON)
+    return_address TEXT NOT NULL DEFAULT '{}',  -- abweichende Retourenadresse (JSON)
+    settings TEXT NOT NULL DEFAULT '{}',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE users (
+    id INTEGER PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    name TEXT NOT NULL DEFAULT '',
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin','versand','leser')),
+    client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+    station_id INTEGER,
+    must_change_password INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    last_login TEXT
+  );
+
+  CREATE TABLE sessions (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    expires_at TEXT NOT NULL,
+    ip TEXT, user_agent TEXT
+  );
+
+  CREATE TABLE api_keys (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    prefix TEXT NOT NULL,
+    key_hash TEXT NOT NULL UNIQUE,
+    role TEXT NOT NULL DEFAULT 'versand' CHECK (role IN ('admin','versand','leser')),
+    client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+    station_id INTEGER,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    last_used TEXT
+  );
+
+  CREATE TABLE carrier_accounts (
+    id INTEGER PRIMARY KEY,
+    client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+    carrier TEXT NOT NULL,
+    name TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'simulation' CHECK (mode IN ('simulation','sandbox','production')),
+    config TEXT NOT NULL DEFAULT '{}',
+    secrets TEXT,                                -- verschlüsselt
+    auto_close_time TEXT,                        -- HH:MM für automatischen Tagesabschluss
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE print_agents (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    prefix TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    hostname TEXT, version TEXT,
+    last_seen TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE printers (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    driver TEXT NOT NULL CHECK (driver IN ('raw-tcp','command','browser','zebra-browser-print','agent','file')),
+    language TEXT NOT NULL DEFAULT 'ZPL' CHECK (language IN ('ZPL','PDF')),
+    dpi INTEGER NOT NULL DEFAULT 203,
+    config TEXT NOT NULL DEFAULT '{}',
+    agent_id INTEGER REFERENCES print_agents(id) ON DELETE SET NULL,
+    last_status TEXT, last_error TEXT, last_used TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE stations (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+    label_printer_id INTEGER REFERENCES printers(id) ON DELETE SET NULL,
+    document_printer_id INTEGER REFERENCES printers(id) ON DELETE SET NULL,
+    settings TEXT NOT NULL DEFAULT '{}',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE addresses (
+    id INTEGER PRIMARY KEY,
+    client_id INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+    type TEXT NOT NULL DEFAULT 'customer' CHECK (type IN ('customer','cover')),
+    customer_no TEXT,
+    name1 TEXT NOT NULL, name2 TEXT, name3 TEXT,
+    street TEXT, house_no TEXT, address_extra TEXT,
+    postal_code TEXT, city TEXT, state TEXT, country TEXT NOT NULL DEFAULT 'DE',
+    contact TEXT, phone TEXT, email TEXT,
+    notes TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX idx_addresses_search ON addresses(name1, postal_code, customer_no);
+
+  CREATE TABLE orders (
+    id INTEGER PRIMARY KEY,
+    client_id INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+    reference TEXT NOT NULL,
+    data TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','shipped','cancelled')),
+    source TEXT,
+    shipment_id INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    shipped_at TEXT,
+    UNIQUE (client_id, reference)
+  );
+
+  CREATE TABLE day_closes (
+    id INTEGER PRIMARY KEY,
+    carrier_account_id INTEGER NOT NULL REFERENCES carrier_accounts(id) ON DELETE CASCADE,
+    carrier TEXT NOT NULL,
+    close_date TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('ok','error','partial')),
+    shipment_count INTEGER NOT NULL DEFAULT 0,
+    parcel_count INTEGER NOT NULL DEFAULT 0,
+    total_weight REAL NOT NULL DEFAULT 0,
+    carrier_ref TEXT,
+    message TEXT,
+    automatic INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE loads (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    carrier TEXT NOT NULL,
+    client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+    load_date TEXT NOT NULL,
+    plate TEXT,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
+    notes TEXT,
+    created_by TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    closed_at TEXT
+  );
+
+  CREATE TABLE shipments (
+    id INTEGER PRIMARY KEY,
+    client_id INTEGER NOT NULL REFERENCES clients(id),
+    carrier_account_id INTEGER REFERENCES carrier_accounts(id) ON DELETE SET NULL,
+    carrier TEXT NOT NULL,
+    product TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('created','cancelled','closed','error')),
+    reference TEXT, reference2 TEXT,
+    ship_date TEXT NOT NULL,
+    consignee TEXT NOT NULL,
+    shipper TEXT NOT NULL,
+    cover_address TEXT,
+    services TEXT NOT NULL DEFAULT '{}',
+    customs TEXT,
+    dangerous_goods TEXT,
+    parcel_count INTEGER NOT NULL DEFAULT 1,
+    total_weight REAL NOT NULL DEFAULT 0,
+    name1 TEXT, postal_code TEXT, city TEXT, country TEXT,
+    cost REAL, currency TEXT DEFAULT 'EUR',
+    tracking_numbers TEXT,
+    return_tracking_number TEXT,
+    carrier_data TEXT,
+    label_format TEXT,
+    error TEXT,
+    order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL,
+    day_close_id INTEGER REFERENCES day_closes(id) ON DELETE SET NULL,
+    station_id INTEGER, created_by TEXT,
+    source TEXT NOT NULL DEFAULT 'dialog',
+    notified_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    cancelled_at TEXT, closed_at TEXT
+  );
+  CREATE INDEX idx_shipments_created ON shipments(created_at);
+  CREATE INDEX idx_shipments_status ON shipments(status, carrier_account_id);
+  CREATE INDEX idx_shipments_ref ON shipments(reference);
+  CREATE INDEX idx_shipments_tracking ON shipments(tracking_numbers);
+
+  CREATE TABLE parcels (
+    id INTEGER PRIMARY KEY,
+    shipment_id INTEGER NOT NULL REFERENCES shipments(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    tracking_number TEXT,
+    weight REAL NOT NULL,
+    length REAL, width REAL, height REAL,
+    reference TEXT, content TEXT,
+    routing_code TEXT,
+    carrier_data TEXT,
+    load_id INTEGER REFERENCES loads(id) ON DELETE SET NULL,
+    loaded_at TEXT
+  );
+  CREATE INDEX idx_parcels_tracking ON parcels(tracking_number);
+  CREATE INDEX idx_parcels_shipment ON parcels(shipment_id);
+
+  CREATE TABLE documents (
+    id INTEGER PRIMARY KEY,
+    shipment_id INTEGER REFERENCES shipments(id) ON DELETE CASCADE,
+    parcel_id INTEGER REFERENCES parcels(id) ON DELETE CASCADE,
+    day_close_id INTEGER REFERENCES day_closes(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,      -- label, return_label, customs, cod, manifest, list, dg_list
+    format TEXT NOT NULL,    -- PDF, ZPL, PNG
+    data BLOB NOT NULL,
+    size INTEGER NOT NULL,
+    meta TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX idx_documents_shipment ON documents(shipment_id);
+
+  CREATE TABLE print_jobs (
+    id INTEGER PRIMARY KEY,
+    document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    printer_id INTEGER REFERENCES printers(id) ON DELETE SET NULL,
+    station_id INTEGER,
+    status TEXT NOT NULL CHECK (status IN ('queued','sending','done','error','client')),
+    copies INTEGER NOT NULL DEFAULT 1,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    created_by TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX idx_print_jobs_status ON print_jobs(status, printer_id);
+
+  CREATE TABLE rate_tables (
+    id INTEGER PRIMARY KEY,
+    carrier TEXT NOT NULL,
+    product TEXT NOT NULL,
+    name TEXT NOT NULL,
+    zones TEXT NOT NULL DEFAULT '[]',
+    prices TEXT NOT NULL DEFAULT '[]',
+    surcharges TEXT NOT NULL DEFAULT '{}',
+    currency TEXT NOT NULL DEFAULT 'EUR',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE app_log (
+    id INTEGER PRIMARY KEY,
+    ts TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    level TEXT NOT NULL,
+    category TEXT NOT NULL,
+    message TEXT NOT NULL,
+    context TEXT,
+    username TEXT
+  );
+  CREATE INDEX idx_app_log_ts ON app_log(ts);
+
+  CREATE TABLE comm_log (
+    id INTEGER PRIMARY KEY,
+    ts TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    carrier TEXT NOT NULL,
+    account_id INTEGER,
+    shipment_id INTEGER,
+    operation TEXT NOT NULL,
+    method TEXT, url TEXT,
+    status INTEGER,
+    duration_ms INTEGER,
+    request TEXT, response TEXT,
+    error TEXT
+  );
+  CREATE INDEX idx_comm_log_ts ON comm_log(ts);
+
+  CREATE TABLE audit_log (
+    id INTEGER PRIMARY KEY,
+    ts TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    username TEXT,
+    action TEXT NOT NULL,
+    entity TEXT, entity_id TEXT,
+    details TEXT,
+    ip TEXT
+  );
+  CREATE INDEX idx_audit_log_ts ON audit_log(ts);
+  `,
+];
+
+function norm(v) {
+  if (v === undefined) return null;
+  if (typeof v === 'boolean') return v ? 1 : 0;
+  if (v !== null && typeof v === 'object' && !(v instanceof Uint8Array)) return JSON.stringify(v);
+  return v;
+}
+
+function normParams(params) {
+  if (params.length === 1 && params[0] && typeof params[0] === 'object' && !(params[0] instanceof Uint8Array) && !Array.isArray(params[0])) {
+    const o = {};
+    for (const [k, v] of Object.entries(params[0])) o[k] = norm(v);
+    return [o];
+  }
+  return params.map(norm);
+}
+
+function stmt(sql) {
+  let s = cache.get(sql);
+  if (!s) { s = db.prepare(sql); cache.set(sql, s); }
+  return s;
+}
+
+export function open(file = config.dbFile) {
+  db = new DatabaseSync(file);
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;');
+  migrate();
+  return db;
+}
+
+export function close() { cache.clear(); db?.close(); db = null; }
+
+function migrate() {
+  const current = db.prepare('PRAGMA user_version').get().user_version;
+  for (let v = current; v < MIGRATIONS.length; v++) {
+    db.exec('BEGIN');
+    try {
+      db.exec(MIGRATIONS[v]);
+      db.exec(`PRAGMA user_version = ${v + 1}`);
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+  }
+}
+
+export const q = {
+  all: (sql, ...p) => stmt(sql).all(...normParams(p)),
+  get: (sql, ...p) => stmt(sql).get(...normParams(p)),
+  run: (sql, ...p) => stmt(sql).run(...normParams(p)),
+  exec: (sql) => db.exec(sql),
+  insert(table, row) {
+    const keys = Object.keys(row);
+    const sql = `INSERT INTO ${table} (${keys.join(',')}) VALUES (${keys.map(k => ':' + k).join(',')})`;
+    return Number(stmt(sql).run(...normParams([row])).lastInsertRowid);
+  },
+  update(table, id, row) {
+    const keys = Object.keys(row);
+    if (!keys.length) return 0;
+    const sql = `UPDATE ${table} SET ${keys.map(k => `${k} = :${k}`).join(', ')} WHERE id = :__id`;
+    return stmt(sql).run(...normParams([{ ...row, __id: id }])).changes;
+  },
+};
+
+let txDepth = 0;
+export function tx(fn) {
+  if (txDepth > 0) return fn();
+  db.exec('BEGIN IMMEDIATE');
+  txDepth++;
+  try {
+    const r = fn();
+    db.exec('COMMIT');
+    return r;
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  } finally { txDepth--; }
+}
+
+export function json(v, def = null) {
+  if (v === null || v === undefined || v === '') return def;
+  try { return JSON.parse(v); } catch { return def; }
+}
+
+export function getSetting(key, def = null) {
+  const r = q.get('SELECT value FROM settings WHERE key = ?', key);
+  return r ? json(r.value, def) : def;
+}
+
+export function setSetting(key, value) {
+  q.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, JSON.stringify(value));
+}
+
+export function backup(target) {
+  db.exec(`VACUUM INTO '${String(target).replace(/'/g, "''")}'`);
+}

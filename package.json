@@ -1,0 +1,16 @@
+{
+  "name": "versandzentrale",
+  "version": "0.1.0",
+  "description": "Multi-Carrier-Versandsoftware im Browser: Versandmaske, Labeldruck (ZPL/PDF), Tagesabschluss, Verladekontrolle, Statistik und Admin. DHL und GLS als erste Frachtführer.",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server/main.js",
+    "dev": "node --disable-warning=ExperimentalWarning --watch server/main.js",
+    "test": "node --disable-warning=ExperimentalWarning --test test/",
+    "agent": "node agent/print-agent.js"
+  }
+}

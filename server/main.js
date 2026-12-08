@@ -1,0 +1,117 @@
+// versandzentrale – Einstiegspunkt
+import http from 'node:http';
+import path from 'node:path';
+import { config, ROOT } from './config.js';
+import * as db from './db.js';
+import { q } from './db.js';
+import { Router, HttpError, readJson, sendJson, serveStatic, clientIp } from './http.js';
+import { authenticate, requireRole, ensureAdmin } from './auth.js';
+import { log } from './log.js';
+import { registerCore } from './api/core.js';
+import { registerAdmin } from './api/admin.js';
+import { seedRates } from './services/rates.js';
+import { saveAccount } from './services/masterdata.js';
+import { startScheduler, stopScheduler } from './services/scheduler.js';
+
+const PUBLIC = path.join(ROOT, 'public');
+const SHARED = path.join(ROOT, 'shared');
+const AGENT = path.join(ROOT, 'agent');
+
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'same-origin',
+  'X-Frame-Options': 'SAMEORIGIN',
+  'Content-Security-Policy': [
+    "default-src 'self'", "img-src 'self' data: blob:", "style-src 'self' 'unsafe-inline'", "script-src 'self'",
+    "frame-src 'self' blob:", "object-src 'self' blob:",
+    // Zebra Browser Print läuft lokal auf dem Arbeitsplatz
+    "connect-src 'self' http://127.0.0.1:9100 https://127.0.0.1:9101 http://localhost:9100 https://localhost:9101",
+  ].join('; '),
+};
+
+/** Erststart: Beispiel-Mandant, Simulationskonten, Browser-Drucker, Packplatz */
+function seed() {
+  ensureAdmin();
+  seedRates();
+  if (q.get('SELECT COUNT(*) AS n FROM clients').n) return;
+  const clientId = q.insert('clients', {
+    code: 'HAUPT', name: 'Mein Unternehmen',
+    sender: { name1: 'Mein Unternehmen GmbH', street: 'Bitte in Admin → Mandanten pflegen', houseNo: '1', postalCode: '80331', city: 'München', country: 'DE', email: 'versand@example.com', phone: '+49 89 0000000' },
+    return_address: {},
+  });
+  saveAccount({ clientId, carrier: 'dhl', name: 'DHL (Simulation)', mode: 'simulation', config: {} });
+  saveAccount({ clientId, carrier: 'gls', name: 'GLS (Simulation)', mode: 'simulation', config: {} });
+  const printerId = q.insert('printers', { name: 'Browser (PDF)', driver: 'browser', language: 'PDF', dpi: 203, config: { labelWidth: 103, labelHeight: 150 } });
+  q.insert('stations', { name: 'Packplatz 1', client_id: clientId, label_printer_id: printerId });
+  log.info('system', 'Erststart: Beispiel-Mandant, Simulationskonten (DHL, GLS), Browser-Drucker und Packplatz angelegt');
+}
+
+export function createApp() {
+  const router = new Router();
+  registerCore(router);
+  registerAdmin(router);
+
+  return http.createServer(async (req, res) => {
+    for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+    const url = new URL(req.url, 'http://localhost');
+    const ip = clientIp(req, config.trustProxy);
+    try {
+      if (url.pathname.startsWith('/api/')) {
+        const m = router.match(req.method, url.pathname);
+        if (!m) throw new HttpError(404, 'Unbekannte API-Route');
+        if (m.methodNotAllowed) throw new HttpError(405, 'Methode nicht erlaubt');
+        const { opts, handler } = m.route;
+        let user = null;
+        try { user = authenticate(req); } catch (e) { if (!opts.public) throw e; }
+        const mutating = !['GET', 'HEAD'].includes(req.method);
+        if (mutating && (!user || user.kind === 'session') && req.headers['x-requested-with'] !== 'versandzentrale') {
+          throw new HttpError(403, 'Anfrage abgelehnt (fehlender X-Requested-With-Header)');
+        }
+        if (!opts.public) {
+          requireRole(user, opts.role || 'admin');
+          if (user.mustChangePassword && !opts.allowPwChange) throw new HttpError(403, 'Bitte zuerst das Passwort ändern', { code: 'PASSWORD_CHANGE_REQUIRED' });
+        }
+        const body = mutating ? await readJson(req) : {};
+        const query = Object.fromEntries(url.searchParams);
+        const result = await handler({ req, res, params: m.params, query, body, user, ip });
+        if (!res.headersSent && !res.writableEnded) sendJson(res, 200, result ?? { ok: true });
+        return;
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'Methode nicht erlaubt');
+      if (url.pathname.startsWith('/shared/') && serveStatic(res, SHARED, url.pathname.slice(8))) return;
+      if (url.pathname.startsWith('/downloads/')) {
+        const f = url.pathname.slice(11);
+        if (['print-agent.js', 'windows/raw-print.ps1', 'agent-config.example.json'].includes(f) && serveStatic(res, AGENT, f)) return;
+        throw new HttpError(404, 'Nicht gefunden');
+      }
+      if (url.pathname === '/health') return sendJson(res, 200, { ok: true, uptime: Math.round(process.uptime()) });
+      if (serveStatic(res, PUBLIC, url.pathname === '/' ? 'index.html' : url.pathname)) return;
+      // SPA: alle anderen Pfade liefern die Oberfläche
+      if (!path.extname(url.pathname)) { serveStatic(res, PUBLIC, 'index.html'); return; }
+      throw new HttpError(404, 'Nicht gefunden');
+    } catch (e) {
+      const status = e.status || 500;
+      if (status >= 500) log.error('http', `${req.method} ${url.pathname}: ${e.message}`, { stack: e.stack?.split('\n').slice(0, 5).join(' | ') });
+      if (!res.headersSent) sendJson(res, status, { error: status >= 500 ? `Interner Fehler: ${e.message}` : e.message, details: e.details });
+      else res.end();
+    }
+  });
+}
+
+export function start({ port = config.port, host = config.host } = {}) {
+  db.open();
+  seed();
+  const server = createApp();
+  server.requestTimeout = 120_000;
+  server.listen(port, host, () => {
+    const addr = server.address();
+    log.info('system', `versandzentrale läuft auf http://${host === '0.0.0.0' ? 'localhost' : host}:${addr.port}`);
+  });
+  startScheduler();
+  const stop = () => { stopScheduler(); server.close(() => { db.close(); process.exit(0); }); setTimeout(() => process.exit(0), 3000).unref(); };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  return server;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === path.join(ROOT, 'server', 'main.js')) start();

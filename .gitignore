@@ -1,0 +1,9 @@
+node_modules/
+data/
+!data/.gitkeep
+hotfolder/
+*.log
+.env
+config.json
+agent/agent-config.json
+.DS_Store
