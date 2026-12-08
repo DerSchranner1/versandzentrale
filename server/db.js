@@ -385,6 +385,93 @@ const MIGRATIONS = [
     sent_at TEXT
   );
   `,
+  // 3: Sendungsstatus/Zustellnachweis (POD), Frachtkostenprüfung (FCC), Schnittstellen (Datenbank, Hotfolder)
+  `
+  ALTER TABLE shipments ADD COLUMN delivery_status TEXT;
+  ALTER TABLE shipments ADD COLUMN delivered_at TEXT;
+  ALTER TABLE shipments ADD COLUMN delivered_to TEXT;
+  ALTER TABLE shipments ADD COLUMN last_event TEXT;
+  ALTER TABLE shipments ADD COLUMN tracking_checked_at TEXT;
+  ALTER TABLE shipments ADD COLUMN tracking_next_at TEXT;
+  ALTER TABLE shipments ADD COLUMN cost_detail TEXT;
+  ALTER TABLE shipments ADD COLUMN invoiced_cost REAL;
+  CREATE INDEX idx_shipments_tracking_due ON shipments(tracking_next_at);
+  CREATE INDEX idx_shipments_delivery ON shipments(delivery_status);
+
+  CREATE TABLE tracking_events (
+    id INTEGER PRIMARY KEY,
+    shipment_id INTEGER NOT NULL REFERENCES shipments(id) ON DELETE CASCADE,
+    tracking_number TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    code TEXT,
+    status TEXT,
+    text TEXT,
+    location TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (shipment_id, tracking_number, ts, code)
+  );
+  CREATE INDEX idx_tracking_events_shipment ON tracking_events(shipment_id, ts);
+
+  CREATE TABLE freight_invoices (
+    id INTEGER PRIMARY KEY,
+    carrier TEXT NOT NULL,
+    carrier_account_id INTEGER REFERENCES carrier_accounts(id) ON DELETE SET NULL,
+    invoice_no TEXT,
+    invoice_date TEXT,
+    period_from TEXT, period_to TEXT,
+    filename TEXT,
+    line_count INTEGER NOT NULL DEFAULT 0,
+    total REAL NOT NULL DEFAULT 0,
+    calculated REAL NOT NULL DEFAULT 0,
+    deviation_count INTEGER NOT NULL DEFAULT 0,
+    unknown_count INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','checked','approved','disputed')),
+    note TEXT,
+    created_by TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE freight_invoice_lines (
+    id INTEGER PRIMARY KEY,
+    invoice_id INTEGER NOT NULL REFERENCES freight_invoices(id) ON DELETE CASCADE,
+    line_no INTEGER NOT NULL,
+    tracking_number TEXT,
+    shipment_id INTEGER REFERENCES shipments(id) ON DELETE SET NULL,
+    ship_date TEXT,
+    weight REAL,
+    description TEXT,
+    amount REAL NOT NULL DEFAULT 0,
+    calculated REAL,
+    difference REAL,
+    result TEXT NOT NULL CHECK (result IN ('ok','deviation','unknown','duplicate','cancelled','info')),
+    note TEXT
+  );
+  CREATE INDEX idx_invoice_lines_invoice ON freight_invoice_lines(invoice_id);
+  CREATE INDEX idx_invoice_lines_tracking ON freight_invoice_lines(tracking_number);
+
+  CREATE TABLE interfaces (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('database','hotfolder')),
+    name TEXT NOT NULL,
+    config TEXT NOT NULL DEFAULT '{}',
+    secrets TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    last_run TEXT, last_status TEXT, last_message TEXT,
+    processed_count INTEGER NOT NULL DEFAULT 0,
+    error_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT
+  );
+  CREATE TABLE interface_log (
+    id INTEGER PRIMARY KEY,
+    interface_id INTEGER NOT NULL REFERENCES interfaces(id) ON DELETE CASCADE,
+    ts TEXT NOT NULL DEFAULT (datetime('now')),
+    level TEXT NOT NULL,
+    ref TEXT,
+    shipment_id INTEGER,
+    message TEXT NOT NULL
+  );
+  CREATE INDEX idx_interface_log ON interface_log(interface_id, id);
+  `,
 ];
 
 function norm(v) {

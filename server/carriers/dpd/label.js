@@ -42,7 +42,6 @@ export function layout(m) {
   // Kopf: Logo (DPD stellt die Grafik bereit) und Versanddepot
   if (m.logoZpl) el.push({ t: 'logo' });
   else T(3, 3, 6, 'DPD', { bold: true });
-  if (m.test) T(3, 10.5, 2.5, 'TESTETIKETT', { bold: true });
   const dep = m.depot || {};
   [dep.name1 || `DPD Depot ${m.sendingDepot}`, dep.address1, [dep.postcode, dep.city].filter(Boolean).join(' '), dep.phone ? `Tel. ${dep.phone}` : null]
     .filter(Boolean).forEach((l, i) => T(22, 3 + i * 2.1, 1.5, l, { max: 44 }));
@@ -56,6 +55,7 @@ export function layout(m) {
   L(2, 29, W - 2, 29);
   // Empfänger
   T(3, 30.5, 1.5, 'Empfänger', { bold: true });
+  if (m.test) T(66, 30.5, 2.5, 'TESTETIKETT', { bold: true });
   const c = m.consignee;
   let y = 33;
   const R = (text, h = 2.5, bold = true) => { if (!text) return; T(3, y, h, text, { bold, max: 98 }); y += h + 1.4; };
@@ -80,13 +80,14 @@ export function layout(m) {
   T(72, 75, 7, slash(m.oSort), { bold: true });
   T(72, 84.5, 1.5, 'D-Sort');
   T(72, 86.5, 7, slash(m.dSort), { bold: true });
-  if (m.lot) T(46, 79, 4, slash(m.lot), { bold: true });
+
   // Sendungsnummer 6 / 4 / 2 mm
   el.push({ t: 'tracking', x: 3, y: 89, depot: slash(m.parcelNo.slice(0, 4)), rest: slash(`${m.parcelNo.slice(4, 8)} ${m.parcelNo.slice(8, 12)} ${m.parcelNo.slice(12)}`), check: m.parcelCheck });
   // Servicekennzeichen (Box), Servicetext, Code/Land/PLZ
   if (m.serviceMark) el.push({ t: 'box', x: 72, y: 96, w: 6, h: 6 }), T(73.4, 97, 4, m.serviceMark, { bold: true });
-  T(m.serviceMark ? 80 : 72, 97, 4, m.serviceText || '', { bold: true, max: 24 });
+  T(m.serviceMark ? 80 : 72, 97.8, 2.5, m.serviceText || '', { bold: true, max: 25 });
   T(3, 98, 2, `${m.serviceCode}-${m.countryNum}-${String(c.postalCode || '').replace(/\s/g, '')}`);
+  if (m.lot) T(42, 96.5, 4, slash(m.lot), { bold: true });
   T(3, 102, 1.5, m.origin, { max: 99 });
   L(2, 104.5, W - 2, 104.5, 0.5);
   // Barcode: Balken 0,5 mm darüber, mind. 25 mm hoch, 5 mm Ruhezone, Klartext 2 mm
@@ -110,7 +111,7 @@ export function renderPdf(models) {
       else if (e.t === 'tracking') {
         let x = e.x;
         x += pg.text(x, e.y + 6, e.depot, { size: (6 / 0.718) * PT, bold: true }) + 1.5;
-        x += pg.text(x, e.y + 6, e.rest, { size: (4 / 0.718) * PT, bold: true }) + 1.5;
+        x += pg.text(x, e.y + 6, e.rest, { size: (3.6 / 0.718) * PT, bold: true }) + 1.2;
         pg.text(x, e.y + 6, e.check, { size: (2 / 0.718) * PT, bold: true });
       } else if (e.t === 'aztec') {
         const a = aztec(e.data, 23);
@@ -148,8 +149,8 @@ export function renderZpl(models, dpi = 203) {
       } else if (e.t === 'box') out.push(`^FO${X(e.x)},${X(e.y)}^GB${X(e.w)},${X(e.h)},${Math.max(2, X(0.4))}^FS`);
       else if (e.t === 'tracking') {
         out.push(`^FO${X(e.x)},${X(e.y)}${font(6, true)}^FH\\^FD${fd(e.depot)}^FS`);
-        out.push(`^FO${X(e.x + 22)},${X(e.y + 2)}${font(4, true)}^FH\\^FD${fd(e.rest)}^FS`);
-        out.push(`^FO${X(e.x + 62)},${X(e.y + 4)}${font(2, true)}^FD${fd(e.check)}^FS`);
+        out.push(`^FO${X(e.x + 21)},${X(e.y + 2.4)}${font(3.6, true)}^FH\\^FD${fd(e.rest)}^FS`);
+        out.push(`^FO${X(e.x + 63)},${X(e.y + 4)}${font(2, true)}^FD${fd(e.check)}^FS`);
       } else if (e.t === 'aztec') {
         // Aztec nativ im Drucker: Vergrößerung = Modulbreite in Punkten, 23 % Fehlerkorrektur
         out.push(`^FO${X(e.x)},${X(e.y)}^B0N,${Math.max(2, Math.round(e.module * d))},N,23^FH\\^FD${fdHex(e.data)}^FS`);

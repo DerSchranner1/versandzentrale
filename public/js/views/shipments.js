@@ -11,8 +11,11 @@ export function render(root, params) {
   return list(root);
 }
 
+const DELIVERY = { 'pre-transit': ['Daten übermittelt', ''], transit: ['unterwegs', 'info'], 'out-for-delivery': ['in Zustellung', 'info'], delivered: ['zugestellt', 'ok'], exception: ['Problem', 'err'], returned: ['Rücksendung', 'warn'], unknown: ['unbekannt', ''] };
+const dlvTag = (st) => { if (!st) return h('span.muted.small', '–'); const [t, c] = DELIVERY[st] || [st, '']; return h(`span.tag${c ? '.' + c : ''}`, t); };
+
 function list(root) {
-  const f = { q: '', from: new Date(Date.now() - 6 * 86400_000).toLocaleDateString('sv-SE'), to: today(), carrier: '', status: '' };
+  const f = { q: '', from: new Date(Date.now() - 6 * 86400_000).toLocaleDateString('sv-SE'), to: today(), carrier: '', status: '', delivery: '' };
   let offset = 0, rows = [], total = 0;
   const tbody = h('tbody');
   const info = h('span.muted');
@@ -30,9 +33,9 @@ function list(root) {
       h('td.mono', s.id), h('td.nowrap', dt(s.ship_date, false)), h('td', statusTag(s.status), ' ', modeTag(s.mode)),
       h('td.nowrap', carTag(s.carrier, s.carrierName), ' ', h('span.small', s.product)),
       h('td', s.reference || ''), h('td', s.name1), h('td.nowrap', `${s.postal_code || ''} ${s.city || ''}`), h('td', s.country),
-      h('td.num', s.parcel_count), h('td.num.nowrap', kg(s.total_weight)), h('td.num.nowrap', s.cost != null ? eur(s.cost) : ''),
+      h('td.num', s.parcel_count), h('td.num.nowrap', kg(s.total_weight)), h('td.num.nowrap', s.cost != null ? eur(s.cost) : ''), h('td.nowrap', dlvTag(s.delivery_status)),
       h('td.mono.small', s.trackingNumbers.slice(0, 2).join(', '), s.trackingNumbers.length > 2 ? ` +${s.trackingNumbers.length - 2}` : ''),
-      h('td.small.muted', s.created_by || ''))) : h('tr', h('td.empty', { colspan: 13 }, 'Keine Sendungen im gewählten Zeitraum')));
+      h('td.small.muted', s.created_by || ''))) : h('tr', h('td.empty', { colspan: 14 }, 'Keine Sendungen im gewählten Zeitraum')));
     info.textContent = `${rows.length} von ${total}`;
     more.classList.toggle('hidden', rows.length >= total);
   }
@@ -42,8 +45,9 @@ function list(root) {
       qIn, h('span.muted', 'von'), date('from'), h('span.muted', 'bis'), date('to'),
       sel('carrier', [['', 'Alle Frachtführer'], ...state.meta.carriers.map(c => [c.id, c.name])]),
       sel('status', [['', 'Alle Status'], ['created', 'offen'], ['queued', 'wartet (Notbetrieb)'], ['closed', 'abgeschlossen'], ['cancelled', 'storniert'], ['error', 'Fehler']]),
+      sel('delivery', [['', 'Zustellung: alle'], ['open', 'noch nicht zugestellt'], ['delivered', 'zugestellt'], ['exception', 'Problem'], ['returned', 'Rücksendung']]),
       h('div.actions', info, h('a.btn', { href: '#', onclick: (e) => { e.preventDefault(); location.href = `/api/v1/stats/export${qs(f)}`; } }, 'CSV-Export'))),
-    h('div.scroll', { style: { maxHeight: 'calc(100vh - 190px)' } }, h('table.list', h('thead', h('tr', ['Nr.', 'Datum', 'Status', 'Frachtführer', 'Referenz', 'Empfänger', 'PLZ / Ort', 'Land', 'Pak.', 'Gewicht', 'Kosten', 'Sendungsnummer', 'Benutzer'].map(t => h('th', { class: ['Pak.', 'Gewicht', 'Kosten'].includes(t) ? 'num' : '' }, t)))), tbody)),
+    h('div.scroll', { style: { maxHeight: 'calc(100vh - 190px)' } }, h('table.list', h('thead', h('tr', ['Nr.', 'Datum', 'Status', 'Frachtführer', 'Referenz', 'Empfänger', 'PLZ / Ort', 'Land', 'Pak.', 'Gewicht', 'Kosten', 'Zustellung', 'Sendungsnummer', 'Benutzer'].map(t => h('th', { class: ['Pak.', 'Gewicht', 'Kosten'].includes(t) ? 'num' : '' }, t)))), tbody)),
     h('div.panel-b.row.end', more))));
   load().catch(e => toast(e.message, 'err'));
   setTimeout(() => qIn.focus(), 30);
@@ -96,6 +100,19 @@ async function detail(root, id) {
       h('td.nowrap', dt(r.ts)), h('td', r.operation), h('td', r.error ? h('span.tag.err', 'Fehler') : h(`span.tag.${r.status < 400 ? 'ok' : 'err'}`, r.status)), h('td.num', `${r.duration_ms} ms`))))) : h('div.empty', 'Keine Einträge (Simulation oder bereits bereinigt)'), { wide: true });
   };
   const active = s.status === 'created' || s.status === 'queued';
+  // POD: Sendungsstatus und Zustellnachweis
+  const podPanel = h('div.panel');
+  const drawPod = (t) => clear(podPanel,
+    h('div.panel-h', h('h2', 'Sendungsstatus'), dlvTag(t?.status), h('div.actions',
+      ['created', 'closed'].includes(s.status) && can('versand') ? h('button.btn.sm', { onclick: async (e) => { e.target.disabled = true; try { drawPod(await post(`/shipments/${s.id}/tracking`)); } catch (er) { toast(er.message, 'err', 6000); } finally { e.target.disabled = false; } } }, 'Status abrufen') : null,
+      t?.status === 'delivered' ? h('a.btn.sm', { href: `/api/v1/shipments/${s.id}/pod`, target: '_blank' }, t.pod.length ? 'Zustellnachweis (Frachtführer)' : 'Zustellnachweis') : null)),
+    h('div.panel-b.stack',
+      t?.status === 'delivered' ? h('div.msg.ok', h('div', h('b', 'Zugestellt '), t.deliveredAt ? dt(t.deliveredAt) : '', t.deliveredTo ? ` · übernommen von ${t.deliveredTo}` : '')) : null,
+      t?.events?.length ? h('table.list.compact', h('tbody', t.events.map(e => h('tr', h('td.nowrap.small', dt(e.time)), h('td', dlvTag(e.status)), h('td.small', e.text || e.code, e.location ? h('span.muted', ` · ${e.location}`) : null), s.parcels.length > 1 ? h('td.mono.small', e.trackingNumber) : null))))
+        : h('div.small.muted', ['created', 'closed'].includes(s.status) ? 'Noch kein Status abgerufen – wird automatisch regelmäßig aktualisiert.' : 'Kein Status (Sendung nicht beim Frachtführer).'),
+      t?.checkedAt ? h('div.small.muted', `Zuletzt abgefragt ${dt(t.checkedAt)}${t.nextCheckAt ? ` · nächste Abfrage ${dt(t.nextCheckAt)}` : ''}`) : null));
+  drawPod(null);
+  get(`/shipments/${s.id}/tracking`).then(drawPod).catch(() => {});
   const retry = async () => { try { const r = await post(`/shipments/${s.id}/retry`); toast(r.ok ? 'Übertragen' : `Noch nicht möglich: ${r.error}`, r.ok ? 'ok' : 'err', 6000); detail(root, id); } catch (e) { toast(e.message, 'err'); } };
   clear(root, h('div.page',
     h('div.page-h', h('a.btn.ghost', { href: '#/sendungen' }, '← Liste'), h('h1', `Sendung #${s.id}`), statusTag(s.status), carTag(s.carrier, s.carrierName), modeTag(s.mode),
@@ -112,7 +129,8 @@ async function detail(root, id) {
       h('div.panel', h('div.panel-h', h('h2', s.coverAddress ? 'Deckadresse (Absender auf Etikett)' : 'Absender')), h('div.panel-b', addrBlock(s.coverAddress || s.shipper))),
       h('div.panel', h('div.panel-h', h('h2', 'Sendung')), h('div.panel-b', h('table.list.compact', h('tbody',
         [['Produkt', s.productName], ['Konto', s.accountName], ['Mandant', s.clientName], ['Referenz', s.reference], ['Referenz 2', s.reference2], ['Versanddatum', dt(s.shipDate, false)],
-          ['Gewicht', kg(s.totalWeight)], ['Frachtkosten', s.cost != null ? eur(s.cost) : '–'], ['Retouren-Nr.', s.returnTrackingNumber], ['Erstellt', `${dt(s.createdAt)} · ${s.createdBy || ''} · ${s.source}`],
+          ['Gewicht', kg(s.totalWeight)], ['Frachtkosten', s.cost != null ? h('span', { title: (s.costDetail?.lines || []).map(l => `${l.label}: ${eur(l.amount)}`).join('\n') }, eur(s.cost), s.costDetail ? h('span.small.muted', ` · ${s.costDetail.table}, ${s.costDetail.zone}`) : null) : '–'],
+          ['laut Rechnung', s.invoicedCost != null ? h(`span${Math.abs(s.invoicedCost - (s.cost || 0)) > 0.05 ? '.tag.warn' : ''}`, eur(s.invoicedCost)) : null], ['Retouren-Nr.', s.returnTrackingNumber], ['Erstellt', `${dt(s.createdAt)} · ${s.createdBy || ''} · ${s.source}`],
           ['Storniert', s.cancelledAt ? dt(s.cancelledAt) : null], ['Tagesabschluss', s.dayCloseId ? h('a', { href: '#/tagesabschluss' }, `Nr. ${s.dayCloseId} · ${dt(s.closedAt)}`) : null], ['Avis', s.notifiedAt ? dt(s.notifiedAt) : null]]
           .filter(([, v]) => v).map(([k, v]) => h('tr', h('td.muted', k), h('td', v))))))))),
     h('div.grid.g2',
@@ -120,6 +138,7 @@ async function detail(root, id) {
         h('div.panel', h('div.panel-h', h('h2', `Packstücke (${s.parcels.length})`)), h('div.panel-b.tight', h('table.list', h('thead', h('tr', ['#', 'Sendungsnummer', 'Gewicht', 'Maße', 'Verladen'].map(t => h('th', t)))),
           h('tbody', s.parcels.map(p => h('tr', h('td', p.seq), h('td.mono', p.trackingNumber, ' ', h('button.btn.ghost.sm', { onclick: () => copy(p.trackingNumber) }, '⧉'), p.trackingUrl ? h('a.small', { href: p.trackingUrl, target: '_blank', rel: 'noopener' }, 'Verfolgen') : null),
             h('td.nowrap', kg(p.weight)), h('td.small', p.length ? `${p.length}×${p.width}×${p.height} cm` : ''), h('td.small', p.loadedAt ? `${p.loadName} · ${dt(p.loadedAt)}` : ''))))))),
+        podPanel,
         h('div.panel', h('div.panel-h', h('h2', 'Zusatzleistungen')), h('div.panel-b', serviceText(s))),
         s.customs ? h('div.panel', h('div.panel-h', h('h2', 'Zoll')), h('div.panel-b', h('div.small', `Art: ${s.customs.exportType} · Rechnung: ${s.customs.invoiceNo || '–'}`), h('table.list.compact', h('tbody', s.customs.items.map(i => h('tr', h('td', i.description), h('td.num', i.quantity), h('td.num', eur(i.value)), h('td.num', kg(i.weight)), h('td.mono', i.hsCode || ''), h('td', i.origin))))))) : null,
         s.dangerousGoods ? h('div.panel', h('div.panel-h', h('h2', 'Gefahrgut')), h('div.panel-b', s.dangerousGoods.map(d => h('div', `UN ${d.unNumber || '–'} ${d.description || ''} · Kat. ${d.category} · ${d.quantity} ${d.lq ? '· LQ' : ''}`)))) : null,

@@ -72,6 +72,19 @@ Die Services je Frachtführer und Produkt liefert `GET /carriers`.
 | `POST /dayclose` | Tagesabschluss `{ "accountIds": [1, 2] }` |
 | `GET /carriers` | Frachtführer, Produkte, Services |
 | `GET /stats?from=&to=` | Kennzahlen |
+| `POST /labels?format=zpl\|pdf\|json&dpi=` | Sendung anlegen und Etikett direkt zurück (siehe [SCHNITTSTELLEN.md](SCHNITTSTELLEN.md)) |
+| `POST /labels/csv?print=&stationId=` | CSV rein (Rumpf `text/csv`), Ergebnis-CSV raus |
+| `GET /shipments/{id}/tracking` | Sendungsstatus und Verlauf (POD) |
+| `POST /shipments/{id}/tracking` | Status jetzt beim Frachtführer abfragen |
+| `GET /shipments/{id}/pod` | Zustellnachweis (PDF des Frachtführers oder aus den Statusdaten) |
+| `GET /shipments?delivery=open\|delivered\|exception\|returned` | nach Zustellstatus filtern |
+| `POST /shipments/{id}/retry` | gepufferte Sendung (Notbetrieb) sofort übertragen |
+| `GET /tracking/transit-times?from=&to=` | Laufzeiten je Frachtführer/Produkt (Werktage) |
+| `GET /fcc/summary?from=&to=` | Frachtkosten je Frachtführer/Produkt/Monat, berechnet und laut Rechnung |
+| `GET /fcc/optimize?from=&to=` | Einsparpotenzial bei günstigster Wahl |
+| `POST /fcc/invoices` | Frachtrechnung prüfen `{ carrier, invoiceNo, invoiceDate, csv, mapping? }` (Administrator) |
+| `GET /fcc/invoices`, `GET /fcc/invoices/{id}` | geprüfte Rechnungen mit Positionen und Ergebnis |
+| `POST /scale/read` | Gewicht der Waage am Packplatz lesen `{ stationId }` (Netzwerk- oder Agent-Waage) |
 
 ## Aufträge für die Versandmaske
 
@@ -86,6 +99,6 @@ curl -X POST https://versand.firma.local/api/v1/orders -H "X-API-Key: vz_…" -H
 
 ## Hotfolder
 
-CSV/JSON-Dateien in `<hotfolder>/in` ablegen. Je nach Einstellung werden daraus Aufträge oder direkt Sendungen (mit Druck). Ergebnis in `out/<datei>.result.json` und `.result.csv` (Zeile, Referenz, Status, Sendungsnummern, Fehler), Original nach `done/` bzw. `error/`.
+CSV/JSON-Dateien in `<hotfolder>/in` ablegen (Hotfolder unter *Einstellungen → Schnittstellen* anlegen, beliebig viele). Je nach Einstellung werden daraus Aufträge oder direkt Sendungen (mit Druck). Ergebnis in `out/<datei>.result.json` und `.result.csv` (Zeile, Referenz, Status, Sendungsnummern, Frachtführer, Sendung, Frachtkosten, Fehler), auf Wunsch die Etiketten als Dateien, Original nach `done/` bzw. `error/`. Mehr in [SCHNITTSTELLEN.md](SCHNITTSTELLEN.md).
 
 CSV-Spalten werden über den Namen erkannt (Groß-/Kleinschreibung egal): `Referenz`, `Referenz2`, `Name`/`Firma`, `Name2`, `Name3`, `Strasse`, `Hausnummer`, `Adresszusatz`, `PLZ`, `Ort`, `Land`, `Bundesland`, `E-Mail`, `Telefon`, `Ansprechpartner`, `Kundennummer`, `Packstation`, `Postnummer`, `Filiale`, `Paketshop`, `Gewicht`, `Anzahl`, `Laenge`, `Breite`, `Hoehe`, `Inhalt`, `Frachtfuehrer`, `Konto`, `Produkt`, `Versanddatum`, `Nachnahme`, `Versicherung`, `Sollgewicht`, `Services` (JSON) und `service:<code>` (z. B. `service:preferredNeighbour`). Trennzeichen `;`, `,` oder Tab.

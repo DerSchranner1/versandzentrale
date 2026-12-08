@@ -1,9 +1,10 @@
 // Zeitgesteuerte Aufgaben: automatischer Tagesabschluss, Hotfolder, Log-Bereinigung
 import { q, getSetting, setSetting } from '../db.js';
 import { closeDay, openShipments } from './dayclose.js';
-import { pollHotfolder } from './importer.js';
+import { runInterfaces, migrateLegacyHotfolder } from './interfaces.js';
 import { processQueue } from './shipments.js';
 import { sendPendingTransfers } from './transfers.js';
+import { pollTracking } from './tracking.js';
 import { purgeLogs, log } from '../log.js';
 import { today, nowHm } from '../util.js';
 
@@ -39,10 +40,14 @@ function dailyPurge() {
 export function startScheduler() {
   const safe = (fn) => async () => { try { await fn(); } catch (e) { log.error('scheduler', e.message); } };
   timers.push(setInterval(safe(autoClose), 30_000));
-  timers.push(setInterval(safe(pollHotfolder), 10_000));
+  // Schnittstellen (Datenbank, Hotfolder) – jede mit eigenem Intervall
+  try { migrateLegacyHotfolder(); } catch (e) { log.error('scheduler', e.message); }
+  timers.push(setInterval(safe(runInterfaces), 5_000));
   // Notbetrieb: gepufferte Sendungen nachsenden; offene Datenübertragungen wiederholen
   timers.push(setInterval(safe(() => processQueue()), 30_000));
   timers.push(setInterval(safe(() => sendPendingTransfers()), 120_000));
+  // POD: Sendungsstatus fälliger Sendungen abfragen
+  timers.push(setInterval(safe(() => pollTracking()), 300_000));
   timers.push(setInterval(safe(dailyPurge), 3600_000));
   setTimeout(safe(dailyPurge), 5_000).unref();
   timers.forEach(t => t.unref());

@@ -1,6 +1,6 @@
 // Administration: Mandanten, Frachtführer-Konten, Drucker, Packplätze, Benutzer, Frachtkosten, Schnittstellen, Einstellungen, System
 import { h, clear, toast, form, modal, confirmDlg, dt, carTag, modeTag, statusTag, nf, kg, copy } from '../dom.js';
-import { get, post, put, del } from '../api.js';
+import { get, post, put, del, qs } from '../api.js';
 import { state, loadMeta } from '../state.js';
 import { countryList } from '/shared/countries.js';
 import { handlePrintResults } from '../print-client.js';
@@ -259,9 +259,10 @@ async function rates(box) {
           h('label.field', h('span', 'Bezeichnung'), h('input', { type: 'text', value: t.name, oninput: (e) => { t.name = e.target.value; } })),
           h('label.check', h('input', { type: 'checkbox', checked: t.active, onchange: (e) => { t.active = e.target.checked; } }), 'aktiv')),
         h('h3', 'Zonen'),
-        h('table.list.grid-input', h('thead', h('tr', h('th', 'Zone'), h('th', 'Länder (ISO, Leerzeichen-getrennt; * = alle übrigen)'), h('th'))),
+        h('table.list.grid-input', h('thead', h('tr', h('th', 'Zone'), h('th', 'Länder (ISO, Leerzeichen-getrennt; * = alle übrigen)'), h('th', 'nur PLZ (optional, z. B. 01-19 80-87)'), h('th'))),
           h('tbody', t.zones.map((z, i) => h('tr', h('td', h('input', { type: 'text', value: z.name, style: { width: '120px' }, onchange: (e) => { const old = z.name; z.name = e.target.value; t.prices.forEach(p => { if (p.zone === old) p.zone = z.name; }); draw(); } })),
             h('td', h('input', { type: 'text', value: Array.isArray(z.countries) ? z.countries.join(' ') : z.countries, onchange: (e) => { z.countries = e.target.value.toUpperCase(); } })),
+            h('td', h('input', { type: 'text', value: z.postalCodes || '', placeholder: 'alle', onchange: (e) => { z.postalCodes = e.target.value.trim() || undefined; } })),
             h('td', h('button.btn.ghost.sm', { onclick: () => { t.zones.splice(i, 1); t.prices = t.prices.filter(p => p.zone !== z.name); draw(); } }, '✕')))))),
         h('div', h('button.btn.sm', { onclick: () => { t.zones.push({ name: `Zone ${t.zones.length + 1}`, countries: '' }); draw(); } }, '+ Zone')),
         h('h3', 'Preise je Packstück (Gewicht bis … kg)'),
@@ -270,9 +271,12 @@ async function rates(box) {
         h('div.row', h('input.num', { type: 'text', placeholder: 'kg', style: { width: '80px' }, id: 'newW' }), h('button.btn.sm', { onclick: () => { const w = Number(document.getElementById('newW').value.replace(',', '.')); if (w > 0) { t.zones.forEach(z => { if (!t.prices.some(p => p.zone === z.name && p.maxWeight === w)) t.prices.push({ zone: z.name, maxWeight: w, price: 0 }); }); draw(); } } }, '+ Gewichtsstufe')),
         h('h3', 'Zuschläge'),
         h('div.grid.g4',
-          ...[['dieselPercent', 'Dieselzuschlag %'], ['tollPerParcel', 'Maut je Packstück €'], ['islandFee', 'Inselzuschlag €'], ['oversizeGirth', 'Sperrgut ab Gurtmaß cm'], ['oversizeFee', 'Sperrgutzuschlag €']].map(([k, l]) =>
+          ...[['dieselPercent', 'Kraftstoffzuschlag % (falls keine Monatswerte)'], ['tollPerParcel', 'Maut je Packstück €'], ['islandFee', 'Inselzuschlag €'], ['oversizeGirth', 'Sperrgut ab Gurtmaß cm'], ['oversizeFee', 'Sperrgutzuschlag €'],
+            ['shipmentFee', 'Grundgebühr je Sendung €'], ['minPrice', 'Mindestpreis je Sendung €'], ['peakPerParcel', 'Saisonzuschlag je Packstück €']].map(([k, l]) =>
             h('label.field', h('span', l), h('input.num', { type: 'text', value: sc[k] != null ? String(sc[k]).replace('.', ',') : '', onchange: (e) => { const v = Number(e.target.value.replace(',', '.')); if (e.target.value === '') delete sc[k]; else sc[k] = v; } }))),
-          h('label.field.s3', h('span', 'Insel-PLZ (Präfixe, Leerzeichen-getrennt)'), h('input', { type: 'text', value: sc.islandPostalCodes || '', onchange: (e) => { sc.islandPostalCodes = e.target.value; } }))),
+          h('label.field', h('span', 'Saison von (MM-TT)'), h('input', { type: 'text', value: sc.peakFrom || '', placeholder: '11-15', onchange: (e) => { sc.peakFrom = e.target.value.trim() || undefined; } })),
+          h('label.field', h('span', 'Saison bis (MM-TT)'), h('input', { type: 'text', value: sc.peakTo || '', placeholder: '01-10', onchange: (e) => { sc.peakTo = e.target.value.trim() || undefined; } })),
+          h('label.field.s2', h('span', 'Insel-PLZ (Präfixe, Leerzeichen-getrennt)'), h('input', { type: 'text', value: sc.islandPostalCodes || '', onchange: (e) => { sc.islandPostalCodes = e.target.value; } }))),
         h('h3', 'Servicepreise (je Sendung)'),
         h('div.grid.g4', car.services.map(s => h('label.field', h('span', s.label.replace(/\s*\(.*\)$/, '')), h('input.num', { type: 'text', value: sc.services[s.code] != null ? String(sc.services[s.code]).replace('.', ',') : '', onchange: (e) => { if (e.target.value === '') delete sc.services[s.code]; else sc.services[s.code] = Number(e.target.value.replace(',', '.')); } })))));
     };
@@ -289,7 +293,7 @@ async function rates(box) {
 
 // --- Schnittstellen -------------------------------------------------------------------------
 async function interfaces(box) {
-  const [keys, agents, cls, sts, settingsData] = await Promise.all([get('/admin/apikeys'), get('/admin/agents'), get('/admin/clients'), get('/admin/stations'), get('/admin/settings')]);
+  const [keys, agents, cls, sts] = await Promise.all([get('/admin/apikeys'), get('/admin/agents'), get('/admin/clients'), get('/admin/stations')]);
   const origin = location.origin;
   const newKey = () => {
     const f = form([{ key: 'name', label: 'Bezeichnung (z. B. ERP)', required: true }, { key: 'role', label: 'Rechte', type: 'select', options: [['versand', 'Versand (Sendungen anlegen/stornieren)'], ['leser', 'Nur lesen'], ['admin', 'Administrator']] },
@@ -306,28 +310,120 @@ async function interfaces(box) {
     } }] });
   };
   const showSecret = (title, secret, text) => modal(title, h('div.stack', h('div.msg.warn', text), h('div.row', h('input.mono', { type: 'text', value: secret, readOnly: true }), h('button.btn', { onclick: () => copy(secret) }, 'Kopieren'))));
-  const hf = settingsData.hotfolder;
-  const hfForm = form([
-    { key: 'enabled', label: 'Hotfolder aktiv', type: 'checkbox' },
-    { key: 'mode', label: 'Verarbeitung', type: 'select', options: [['orders', 'Als Aufträge importieren (Versand per Scan)'], ['ship', 'Direkt versenden & drucken (Black Box)']] },
-    { key: 'directory', label: 'Verzeichnis (Unterordner in/out/done/error)', span: 's2' },
-    { key: 'clientId', label: 'Mandant', type: 'select', options: cls.map(c => [c.id, c.name]) },
-    { key: 'stationId', label: 'Packplatz/Drucker (bei Direktversand)', type: 'select', options: opt(sts.map(s => [s.id, s.name]), '–') },
-  ], hf);
   const curl = `curl -X POST ${origin}/api/v1/shipments \\\n  -H "X-API-Key: vz_…" -H "Content-Type: application/json" \\\n  -d '{"reference":"LS-100045","carrier":"dhl","product":"V01PAK",\n       "consignee":{"name1":"Max Mustermann","street":"Hauptstraße","houseNo":"12","postalCode":"80331","city":"München","country":"DE","email":"max@example.com"},\n       "parcels":[{"weight":2.4}],"services":{"preferredNeighbour":"Huber"},"returnLabels":true}'`;
+  const curlLabel = `# Etikett direkt zurück (ZPL für Thermodrucker, 203 dpi) – Sendungsnummer im Header X-Tracking-Numbers\ncurl -X POST "${origin}/api/v1/labels?format=zpl&dpi=203" -H "X-API-Key: vz_…" \\\n  -H "Content-Type: application/json" -d '{"reference":"LS-100046","consignee":{…},"parcels":[{"weight":1.2}]}' -o etikett.zpl\n\n# CSV rein (je Zeile eine Sendung, Spalten wie Stapeldruck) → Ergebnis-CSV raus\ncurl -X POST "${origin}/api/v1/labels/csv?print=true" -H "X-API-Key: vz_…" -H "Content-Type: text/csv" --data-binary @auftraege.csv`;
   box.append(
     listPanel('API-Schlüssel (ERP, Shop, Black-Box-Betrieb)', ['Name', 'Präfix', 'Rechte', 'Mandant', 'Zuletzt benutzt', 'Status', ''],
       keys.map(k => h('tr', h('td', h('b', k.name)), h('td.mono', `${k.prefix}…`), h('td', k.role), h('td', cls.find(c => c.id === k.client_id)?.name || 'alle'), h('td.small', dt(k.last_used)), h('td', yes(k.active)),
         h('td', k.active ? h('button.btn.sm.danger', { onclick: async () => { if (await confirmDlg(`Schlüssel ${k.name} sperren?`, { danger: true, ok: 'Sperren' })) { await del(`/admin/apikeys/${k.id}`); interfaces(clear(box)); } } }, 'Sperren') : null))), newKey),
-    h('div.panel', h('div.panel-h', h('h2', 'REST-API – Beispiel')), h('div.panel-b.stack',
-      h('div.small', 'Sendung anlegen und Etikett drucken (Drucker laut Packplatz des Schlüssels). Antwort enthält Sendungsnummern und mit "returnLabels": true die Etiketten als Base64. Weitere Endpunkte: GET /api/v1/shipments?reference=…, POST /api/v1/shipments/{id}/cancel, POST /api/v1/orders, POST /api/v1/dayclose, POST /api/v1/rates/quote – Details in docs/API.md.'),
-      h('pre.code', curl))),
+    h('div.panel', h('div.panel-h', h('h2', 'REST-API – Labeldruck')), h('div.panel-b.stack',
+      h('div.small', 'Sendung anlegen und Etikett drucken (Drucker laut Packplatz des Schlüssels) oder das Etikett direkt als ZPL/PDF zurückbekommen. Weitere Endpunkte: GET /api/v1/shipments?reference=…, POST /api/v1/shipments/{id}/cancel, GET /api/v1/shipments/{id}/tracking, GET /api/v1/shipments/{id}/pod, POST /api/v1/orders, POST /api/v1/dayclose, POST /api/v1/rates/quote – Details in docs/API.md.'),
+      h('pre.code', curl), h('pre.code', curlLabel))),
     listPanel('Druckagenten', ['Name', 'Rechner', 'Version', 'Zuletzt gesehen', 'Status', ''],
       agents.map(a => h('tr', h('td', h('b', a.name)), h('td', a.hostname || h('span.muted', 'noch nie verbunden')), h('td', a.version || ''), h('td.small', a.last_seen ? dt(a.last_seen) : '–'), h('td', yes(a.active)),
         h('td', a.active ? h('button.btn.sm.danger', { onclick: async () => { if (await confirmDlg(`Agent ${a.name} sperren?`, { danger: true, ok: 'Sperren' })) { await del(`/admin/agents/${a.id}`); interfaces(clear(box)); } } }, 'Sperren') : null))), newAgent,
-      h('span', 'Download: ', h('a', { href: '/downloads/print-agent.js' }, 'print-agent.js'), ' · ', h('a', { href: '/downloads/windows/raw-print.ps1' }, 'windows/raw-print.ps1'), ' · ', h('a', { href: '/downloads/windows/scale-read.ps1' }, 'windows/scale-read.ps1'), ' · ', h('a', { href: '/downloads/agent-config.example.json' }, 'agent-config.example.json'), ' – Start mit „node print-agent.js“ (Node.js ≥ 18). Danach unter Drucker die Anbindung „Druckagent“ wählen.')),
-    h('div.panel', h('div.panel-h', h('h2', 'Hotfolder (Dateischnittstelle)'), h('div.actions', h('button.btn.primary', { onclick: async () => { const v = hfForm.get(); try { await put('/admin/settings', { hotfolder: { ...v, clientId: Number(v.clientId) || null, stationId: Number(v.stationId) || null } }); toast('Gespeichert', 'ok'); } catch (e) { toast(e.message, 'err'); } } }, 'Speichern'))),
-      h('div.panel-b.stack', hfForm.el, h('div.small.muted', 'CSV- oder JSON-Dateien in „in“ ablegen. Ergebnisse (Sendungsnummern, Fehler) landen in „out“ als .result.json/.result.csv, die Originaldatei in „done“ bzw. „error“. Abfrage alle 10 Sekunden.'))));
+      h('span', 'Download: ', h('a', { href: '/downloads/print-agent.js' }, 'print-agent.js'), ' · ', h('a', { href: '/downloads/windows/raw-print.ps1' }, 'windows/raw-print.ps1'), ' · ', h('a', { href: '/downloads/windows/scale-read.ps1' }, 'windows/scale-read.ps1'), ' · ', h('a', { href: '/downloads/agent-config.example.json' }, 'agent-config.example.json'), ' – Start mit „node print-agent.js“ (Node.js ≥ 18). Danach unter Drucker die Anbindung „Druckagent“ wählen.')));
+  await labelInterfaces(box, cls, sts);
+}
+
+// --- Labeldruck-Schnittstellen: Datenbank-Tabelle und Hotfolder ------------------------------
+const FIELD_OPTIONS = [['reference', 'Referenz'], ['carrier', 'Frachtführer (dhl/gls/dpd)'], ['product', 'Produkt'], ['consignee.name1', 'Name 1'], ['consignee.name2', 'Name 2'], ['consignee.street', 'Straße'], ['consignee.houseNo', 'Hausnummer'],
+  ['consignee.postalCode', 'PLZ'], ['consignee.city', 'Ort'], ['consignee.country', 'Land'], ['consignee.email', 'E-Mail'], ['consignee.phone', 'Telefon'], ['weight', 'Gewicht'], ['count', 'Anzahl Packstücke'], ['cod', 'Nachnahme'], ['services', 'Services (JSON)']];
+
+async function labelInterfaces(box, cls, sts) {
+  const data = await get('/admin/interfaces');
+  const panel = h('div');
+  box.append(panel);
+  const reload = async () => { panel.remove(); await labelInterfaces(box, cls, sts); };
+  const edit = (it, kind) => {
+    kind = it?.kind || kind;
+    const c = { ...(kind === 'database' ? data.defaults.database : data.defaults.hotfolder), ...(it?.config || {}) };
+    const wb = { ...data.defaults.database.writeBack, ...(c.writeBack || {}) };
+    const common = [
+      { key: 'name', label: 'Name', required: true },
+      { key: 'mode', label: 'Verarbeitung', type: 'select', options: [['ship', 'Versenden & Etikett drucken'], ['orders', 'Nur als Auftrag übernehmen (Versand per Scan)']] },
+      { key: 'clientId', label: 'Mandant', type: 'select', options: opt(cls.map(x => [x.id, x.name]), '–') },
+      { key: 'stationId', label: 'Packplatz (Drucker)', type: 'select', options: opt(sts.map(x => [x.id, x.name]), '– ohne Druck/Browser –') },
+      { key: 'print', label: 'Etikett drucken', type: 'checkbox', default: true },
+      { key: 'labelFormat', label: 'Etikettformat', type: 'select', options: [['', 'wie Drucker des Packplatzes'], ['ZPL', 'ZPL'], ['PDF', 'PDF']] },
+      { key: 'intervalSec', label: 'Abfrage alle (Sekunden)', type: 'number' },
+      { key: 'active', label: 'aktiv', type: 'checkbox', default: true },
+    ];
+    const dbFields = [
+      { type: 'section', label: 'Verbindung' },
+      { key: 'driver', label: 'Datenbank', type: 'select', options: Object.entries(data.drivers).map(([k, d]) => [k, d.label]) },
+      { key: 'file', label: 'SQLite-Datei (Pfad auf dem Server)' },
+      { key: 'host', label: 'Server' }, { key: 'port', label: 'Port', type: 'number' }, { key: 'database', label: 'Datenbank' },
+      { key: 'user', label: 'Benutzer' }, { key: 'password', label: 'Passwort', type: 'password', isSet: it?.passwordSet },
+      { key: 'encrypt', label: 'Verschlüsselt (TLS)', type: 'checkbox', default: true }, { key: 'trustServerCertificate', label: 'Serverzertifikat vertrauen (selbst signiert)', type: 'checkbox' },
+      { type: 'section', label: 'Auftragstabelle' },
+      { key: 'table', label: 'Tabelle' }, { key: 'keyColumn', label: 'Schlüsselspalte' }, { key: 'statusColumn', label: 'Statusspalte' }, { key: 'batchSize', label: 'Zeilen je Lauf', type: 'number' },
+      { key: 'statusNew', label: 'Status „neu“' }, { key: 'statusProcessing', label: 'Status „in Arbeit“' }, { key: 'statusDone', label: 'Status „erledigt“' }, { key: 'statusError', label: 'Status „Fehler“' },
+      { key: 'selectSql', label: 'Eigene Abfrage statt Tabelle (optional, muss Schlüssel- und Statusspalte liefern)', type: 'textarea', rows: 2, span: 'sall' },
+      { type: 'section', label: 'Rückmeldung in die Tabelle (Spaltennamen, leer = nicht schreiben)' },
+      ...['trackingNumbers', 'shipmentId', 'carrier', 'product', 'cost', 'error', 'processedAt', 'label'].map(k => ({ key: `wb.${k}`, label: { trackingNumbers: 'Sendungsnummer(n)', shipmentId: 'Sendungs-ID', carrier: 'Frachtführer', product: 'Produkt', cost: 'Frachtkosten', error: 'Fehlertext', processedAt: 'Verarbeitet am', label: 'Etikett (Base64)' }[k] })),
+    ];
+    const hfFields = [
+      { type: 'section', label: 'Verzeichnis' },
+      { key: 'directory', label: 'Verzeichnis (Unterordner in/out/done/error werden angelegt)', span: 'sall' },
+      { key: 'encoding', label: 'Zeichensatz der Dateien', type: 'select', options: [['utf8', 'UTF-8'], ['latin1', 'Windows/ISO-8859-1 (ANSI)']] },
+      { key: 'writeLabels', label: 'Etiketten zusätzlich als Datei nach „out“ schreiben', type: 'checkbox' },
+    ];
+    const mapFields = [{ type: 'section', label: 'Feste Spaltenzuordnung (optional – sonst automatische Erkennung über die Spaltennamen)' }, ...FIELD_OPTIONS.map(([k, l]) => ({ key: `map.${k}`, label: l, placeholder: 'Spaltenname' }))];
+    const values = { name: it?.name || (kind === 'database' ? 'ERP-Datenbank' : 'Hotfolder'), active: it ? it.active : true, ...c, clientId: c.clientId || '', stationId: c.stationId || '',
+      ...Object.fromEntries(Object.entries(wb).map(([k, v]) => [`wb.${k}`, v || ''])), ...Object.fromEntries(Object.entries(c.mapping || {}).map(([k, v]) => [`map.${k}`, v])) };
+    const f = form([...common, ...(kind === 'database' ? dbFields : hfFields), ...mapFields], values, { cols: 4 });
+    if (kind === 'database') {
+      const show = () => {
+        const d = f.inputs.driver.input.value;
+        for (const k of ['host', 'port', 'database', 'user', 'password']) f.inputs[k].input.closest('label').classList.toggle('hidden', d === 'sqlite');
+        f.inputs.file.input.closest('label').classList.toggle('hidden', d !== 'sqlite');
+        for (const k of ['encrypt', 'trustServerCertificate']) f.inputs[k].input.closest('label').classList.toggle('hidden', d === 'sqlite');
+      };
+      f.inputs.driver.input.addEventListener('change', show); show();
+    }
+    const result = h('div');
+    const tpl = h('div');
+    modal(it ? `Schnittstelle ${it.name}` : (kind === 'database' ? 'Neue Datenbank-Schnittstelle' : 'Neuer Hotfolder'), h('div.stack',
+      h('div.msg.info.small', kind === 'database'
+        ? 'Das ERP schreibt Versandaufträge mit Status „NEU“ in eine Tabelle. versandzentrale holt sie ab, erstellt die Sendung, druckt das Etikett und schreibt Sendungsnummer, Kosten bzw. Fehlertext zurück. Spaltennamen wie im Stapeldruck werden automatisch erkannt (name1, strasse, plz, ort, land, gewicht, frachtfuehrer …). SQLite ist eingebaut; für PostgreSQL, MySQL/MariaDB und SQL Server einmalig „npm install pg“, „npm install mysql2“ bzw. „npm install mssql“ im Programmordner ausführen.'
+        : 'CSV- oder JSON-Dateien in „in“ ablegen. Ergebnis (Sendungsnummern, Fehler) landet in „out“ als .result.csv/.result.json, auf Wunsch mit den Etiketten als Dateien; die Originaldatei wandert nach „done“ bzw. „error“.'),
+      f.el, kind === 'database' ? h('div.row', h('button.btn.sm', { onclick: async () => { const r = await get(`/admin/interfaces/template${qs({ driver: f.inputs.driver.input.value, table: f.inputs.table.input.value })}`); clear(tpl, h('pre.code', r.sql), h('button.btn.sm', { onclick: () => copy(r.sql) }, 'SQL kopieren')); } }, 'Vorlage für die Auftragstabelle (SQL)')) : null, tpl, result), { wide: true, buttons: [
+      ...(it ? [
+        { label: 'Verbindung testen', onClick: async () => { clear(result, h('div.msg.info', 'Teste …')); const r = await post(`/admin/interfaces/${it.id}/test`); clear(result, h(`div.msg.${r.ok ? 'ok' : 'err'}`, r.message)); } },
+        { label: 'Jetzt ausführen', onClick: async () => { clear(result, h('div.msg.info', 'Läuft …')); const r = await post(`/admin/interfaces/${it.id}/run`); clear(result, h(`div.msg.${r.error ? 'err' : 'ok'}`, r.error || JSON.stringify(r))); } },
+        { label: 'Löschen', cls: 'danger', onClick: async (cl) => { if (await confirmDlg(`Schnittstelle ${it.name} löschen?`, { danger: true, ok: 'Löschen' })) { await del(`/admin/interfaces/${it.id}`); cl(); reload(); } } }] : []),
+      { label: 'Abbrechen', onClick: cl => cl() },
+      { label: 'Speichern', cls: 'primary', onClick: async (cl) => {
+        const v = f.get();
+        const config = {}, writeBack = {}, mapping = {};
+        for (const [k, val] of Object.entries(v)) {
+          if (k.startsWith('wb.')) writeBack[k.slice(3)] = val;
+          else if (k.startsWith('map.')) { if (val) mapping[k.slice(4)] = val; }
+          else if (!['name', 'active', 'password'].includes(k)) config[k] = val;
+        }
+        config.clientId = Number(config.clientId) || null; config.stationId = Number(config.stationId) || null;
+        if (kind === 'database') config.writeBack = writeBack;
+        config.mapping = mapping;
+        const body = { kind, name: v.name, active: v.active, config, password: v.password };
+        try { it ? await put(`/admin/interfaces/${it.id}`, body) : await post('/admin/interfaces', body); cl(); toast('Gespeichert', 'ok'); reload(); } catch (e) { toast(e.message, 'err', 7000); }
+      } }] });
+  };
+  const showLog = async (it) => {
+    const rows = await get(`/admin/interfaces/${it.id}/log`);
+    modal(`Protokoll ${it.name}`, rows.length ? h('table.list.compact', h('tbody', rows.map(r => h('tr', h('td.nowrap.small', dt(r.ts)), h('td', statusTag(r.level === 'error' ? 'error' : r.level === 'warn' ? 'partial' : 'ok')), h('td.small', r.ref || ''),
+      h('td.small', r.message, r.shipment_id ? h('a', { href: `#/sendungen/${r.shipment_id}`, style: { marginLeft: '6px' } }, `Sendung ${r.shipment_id}`) : null))))) : h('div.empty', 'Noch keine Einträge'), { wide: true });
+  };
+  const choose = () => modal('Art der Schnittstelle', h('div.row.wrap',
+    h('button.btn', { onclick: () => { document.querySelector('.modal-bg')?.remove(); edit(null, 'database'); } }, '🗄 Datenbank-Tabelle (ERP/WMS)'),
+    h('button.btn', { onclick: () => { document.querySelector('.modal-bg')?.remove(); edit(null, 'hotfolder'); } }, '📁 Hotfolder (CSV/JSON-Dateien)')));
+  panel.append(listPanel('Labeldruck-Schnittstellen (Datenbank & Hotfolder)', ['Art', 'Name', 'Ziel', 'Letzter Lauf', 'Verarbeitet', 'Fehler', 'Status', ''],
+    data.list.map(it => h('tr', h('td', it.kind === 'database' ? 'Datenbank' : 'Hotfolder'), h('td.click', { onclick: () => edit(it) }, h('b', it.name)),
+      h('td.small.mono', it.kind === 'database' ? `${data.drivers[it.config.driver]?.label || it.config.driver} · ${it.config.driver === 'sqlite' ? it.config.file : `${it.config.host}/${it.config.database || ''}`} · ${it.config.table}` : it.config.directory),
+      h('td.small', it.lastRun ? [dt(it.lastRun), it.lastMessage ? h('div.muted', it.lastMessage) : null] : '–'), h('td.num', nf(it.processedCount, 0)), h('td.num', it.errorCount ? h('span.tag.warn', it.errorCount) : '0'),
+      h('td', it.active ? (it.lastStatus === 'error' ? h('span.tag.err', 'Fehler') : h('span.tag.ok', 'aktiv')) : h('span.tag', 'inaktiv')),
+      h('td.nowrap', h('button.btn.sm', { onclick: () => edit(it) }, 'Bearbeiten'), ' ', h('button.btn.sm', { onclick: () => showLog(it) }, 'Protokoll')))), choose,
+    'Für Fremdsysteme ohne REST-API: Aufträge per Datenbank-Tabelle oder Dateiablage übergeben, versandzentrale druckt die Etiketten am gewählten Packplatz und meldet das Ergebnis zurück.'));
 }
 
 // --- Offline-Betrieb: Routendatenbank, Nummernkreise, Datenübertragung -------------------------
@@ -414,12 +510,33 @@ async function settings(box) {
     { key: 'sendInSimulation', label: 'Auch bei Simulations-Sendungen senden', type: 'checkbox' },
     { key: 'subject', label: 'Betreff', span: 'sall' }, { key: 'body', label: 'Text – Platzhalter {name} {referenz} {sendungsnummern} {link} {frachtfuehrer} {datum} {absender}', type: 'textarea', rows: 7, span: 'sall' },
   ], s.mail, { cols: 3 });
+  const pod = form([
+    { key: 'enabled', label: 'Sendungsstatus automatisch abfragen (POD)', type: 'checkbox', span: 'sall' },
+    { key: 'firstCheckHours', label: 'Erste Abfrage nach (Std.)', type: 'number' }, { key: 'intervalHours', label: 'Danach alle (Std.)', type: 'number' },
+    { key: 'maxDays', label: 'Höchstens (Tage)', type: 'number' }, { key: 'batch', label: 'Sendungen je Lauf (alle 5 Min.)', type: 'number' },
+  ], s.pod, { cols: 4 });
+  const fccForm = form([
+    { key: 'abs', label: 'Toleranz Rechnungsprüfung (€ je Sendung)', type: 'number' }, { key: 'percent', label: 'oder (%)', type: 'number' },
+  ], s.fcc.tolerance, { cols: 2 });
+  const fuel = JSON.parse(JSON.stringify(s.fcc.fuelSurcharges || {}));
+  const fuelBox = h('div.stack');
+  const drawFuel = () => clear(fuelBox, h('table.list.grid-input', h('thead', h('tr', h('th', 'Frachtführer'), h('th', 'gültig ab (Monat)'), h('th', 'Zuschlag %'), h('th'))),
+    h('tbody', Object.entries(fuel).flatMap(([car, list]) => list.map((x, i) => h('tr', h('td', state.meta.carriers.find(c => c.id === car)?.name || car),
+      h('td', h('input', { type: 'month', value: x.from, onchange: (e) => { x.from = e.target.value; } })),
+      h('td', h('input.num', { type: 'text', value: String(x.percent).replace('.', ','), style: { width: '80px' }, onchange: (e) => { x.percent = Number(e.target.value.replace(',', '.')) || 0; } })),
+      h('td', h('button.btn.ghost.sm', { onclick: () => { list.splice(i, 1); drawFuel(); } }, '✕'))))))),
+  h('div.row', state.meta.carriers.map(c => h('button.btn.sm', { onclick: () => { (fuel[c.id] ||= []).push({ from: new Date().toISOString().slice(0, 7), percent: 0 }); drawFuel(); } }, `+ ${c.name}`))));
+  drawFuel();
   const testTo = h('input', { type: 'email', placeholder: 'Testempfänger', style: { width: '240px' } });
   const save = async (part, data) => { try { await put('/admin/settings', { [part]: data }); toast('Gespeichert', 'ok'); await refresh(); } catch (e) { toast(e.message, 'err'); } };
   box.append(
     h('div.panel', h('div.panel-h', h('h2', 'Allgemein'), h('div.actions', h('button.btn.primary', { onclick: () => save('general', gen.get()) }, 'Speichern'))), h('div.panel-b', gen.el)),
     h('div.panel', h('div.panel-h', h('h2', 'Waage – Grundeinstellung (Protokoll)'), h('div.actions', h('button.btn.primary', { onclick: () => save('scale', { ...scale.get(), enabled: true }) }, 'Speichern'))),
       h('div.panel-b.stack', scale.el, h('div.small.muted', 'Gilt für alle Packplätze, sofern dort nichts anderes eingetragen ist. Den Anschluss (Browser, Druckagent mit COM-Port, Netzwerkwaage) stellt man je Packplatz ein. Viele Waagen senden z. B. „ST,GS,+  2.345kg“ – die Erkennung nimmt die erste Zahl vor „kg“. Abfragebefehle: SICS/Mettler „S\\r\\n“, viele Industriewaagen „W\\r\\n“ oder ENQ „\\x05“.'))),
+    h('div.panel', h('div.panel-h', h('h2', 'Sendungsstatus & Zustellnachweis (POD)'), h('div.actions', h('button.btn.primary', { onclick: () => save('pod', pod.get()) }, 'Speichern'))),
+      h('div.panel-b.stack', pod.el, h('div.small.muted', 'Fragt den Status offener Sendungen bei DHL (Shipment Tracking – Unified, eigener API-Key/Kontingent im Konto), GLS (ShipIT Tracking) und DPD (ParcelLifeCycle) ab und speichert den Zustellnachweis. Zugestellte Sendungen werden nicht mehr abgefragt.'))),
+    h('div.panel', h('div.panel-h', h('h2', 'Frachtkosten (FCC)'), h('div.actions', h('button.btn.primary', { onclick: () => save('fcc', { tolerance: fccForm.get(), fuelSurcharges: fuel }) }, 'Speichern'))),
+      h('div.panel-b.stack', fccForm.el, h('h3', 'Kraftstoff-/Dieselzuschlag je Monat'), fuelBox, h('div.small.muted', 'Die Frachtführer veröffentlichen den Zuschlag monatlich. Gilt ab dem eingetragenen Monat bis zum nächsten Eintrag und ersetzt den Wert in der Preistabelle.'))),
     h('div.panel', h('div.panel-h', h('h2', 'E-Mail-Versandavis'), h('div.actions', testTo, h('button.btn', { onclick: async () => { const r = await post('/admin/mail/test', { to: testTo.value }); toast(r.message, r.ok ? 'ok' : 'err', 7000); } }, 'Testmail'), h('button.btn.primary', { onclick: () => save('mail', mail.get()) }, 'Speichern'))),
       h('div.panel-b', mail.el)));
 }

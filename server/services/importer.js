@@ -1,11 +1,8 @@
 // Import: CSV/JSON → Aufträge oder Sendungen (Stapeldruck, Hotfolder, ERP)
-import fs from 'node:fs';
-import path from 'node:path';
-import { q, json, getSetting } from '../db.js';
+import { q, json } from '../db.js';
 import { createShipment } from './shipments.js';
 import { HttpError } from '../http.js';
-import { log, audit } from '../log.js';
-import { config } from '../config.js';
+import { audit } from '../log.js';
 import { num, str } from '../util.js';
 import { parseCsv } from '../../shared/csv.js';
 
@@ -48,7 +45,11 @@ const ALIASES = {
 };
 
 const LOOKUP = new Map();
-for (const [k, list] of Object.entries(ALIASES)) for (const a of list) LOOKUP.set(a.toLowerCase().replace(/[\s_.-]/g, ''), k);
+for (const [k, list] of Object.entries(ALIASES)) for (const a of [k, ...list]) LOOKUP.set(a.toLowerCase().replace(/[\s_.-]/g, ''), k);
+
+// Nachnahme/Versicherung je Frachtführer
+const COD = { dhl: 'cashOnDelivery', gls: 'cash', dpd: 'cod' };
+const INSURANCE = { dhl: 'additionalInsurance', gls: 'addonliability', dpd: 'higherInsurance' };
 
 /** Flache Zeile (CSV) → Sendungs-Eingabe */
 export function rowToInput(row) {
@@ -63,7 +64,7 @@ export function rowToInput(row) {
     }
     const k = LOOKUP.get(keyNorm);
     if (!k) continue;
-    if (k.startsWith('consignee.')) out.consignee[k.slice(10)] = value;
+    if (k.startsWith('consignee.')) out.consignee[k.slice(10)] = String(value);
     else if (k === 'weight') weight = num(value);
     else if (k === 'count') count = num(value);
     else if (['length', 'width', 'height'].includes(k)) dims[k] = num(value);
@@ -71,12 +72,12 @@ export function rowToInput(row) {
     else if (k === 'cod') cod = num(value);
     else if (k === 'insurance') insurance = num(value);
     else if (k === 'services') { try { Object.assign(out.services, JSON.parse(value)); } catch { /* ignorieren */ } }
-    else if (k === 'carrier') out.carrier = value.toLowerCase();
-    else out[k] = value;
+    else if (k === 'carrier') out.carrier = String(value).toLowerCase();
+    else out[k] = typeof value === 'string' ? value : String(value);
   }
   out.parcels = [{ weight, count: count || 1, content, ...dims }];
-  if (cod) out.services[out.carrier === 'gls' ? 'cash' : 'cashOnDelivery'] = { amount: cod };
-  if (insurance) out.services[out.carrier === 'gls' ? 'addonliability' : 'additionalInsurance'] = insurance;
+  if (cod) out.services[COD[out.carrier] || 'cashOnDelivery'] = { amount: cod };
+  if (insurance) out.services[INSURANCE[out.carrier] || 'additionalInsurance'] = insurance;
   if (!out.product) delete out.product;
   return out;
 }
@@ -122,50 +123,6 @@ export async function batchShip(items, { clientId, stationId, print = true, sour
     }
   }
   return results;
-}
-
-// ---------------------------------------------------------------------------
-// Hotfolder: Dateien in <hotfolder>/in werden verarbeitet, Ergebnis nach out/, Original nach done/ oder error/
-// ---------------------------------------------------------------------------
-let busy = false;
-export async function pollHotfolder() {
-  const hf = getSetting('hotfolder', { enabled: false });
-  if (!hf.enabled || busy) return;
-  busy = true;
-  try {
-    const dir = hf.directory || config.hotfolder;
-    for (const sub of ['in', 'out', 'done', 'error']) fs.mkdirSync(path.join(dir, sub), { recursive: true });
-    const files = fs.readdirSync(path.join(dir, 'in')).filter(f => /\.(csv|json|txt)$/i.test(f)).sort();
-    for (const f of files) {
-      const src = path.join(dir, 'in', f);
-      // Datei noch im Schreiben? → beim nächsten Durchlauf
-      const st = fs.statSync(src);
-      if (Date.now() - st.mtimeMs < 2000) continue;
-      const user = { username: 'hotfolder', role: 'versand' };
-      try {
-        const text = fs.readFileSync(src, 'utf8');
-        const items = /\.json$/i.test(f) ? [].concat(JSON.parse(text)) : parseCsv(text);
-        const clientId = Number(hf.clientId) || q.get('SELECT id FROM clients ORDER BY id LIMIT 1')?.id;
-        let result;
-        if (hf.mode === 'ship') result = await batchShip(items, { clientId, stationId: Number(hf.stationId) || null, print: hf.print !== false, source: 'hotfolder' }, user);
-        else result = importOrders(items, { clientId, source: 'hotfolder' }, user);
-        const base = f.replace(/\.[^.]+$/, '');
-        fs.writeFileSync(path.join(dir, 'out', `${base}.result.json`), JSON.stringify(result, null, 2));
-        if (hf.mode === 'ship' && Array.isArray(result)) {
-          const csv = ['Zeile;Referenz;Status;Sendungsnummern;Fehler', ...result.map(r => [r.row, r.reference ?? '', r.ok ? 'OK' : 'FEHLER', (r.trackingNumbers || []).join(' '), (r.error || '').replace(/[;\n]/g, ' ')].join(';'))].join('\r\n');
-          fs.writeFileSync(path.join(dir, 'out', `${base}.result.csv`), '\uFEFF' + csv);
-        }
-        fs.renameSync(src, path.join(dir, 'done', `${Date.now()}_${f}`));
-        log.info('hotfolder', `${f} verarbeitet`);
-      } catch (e) {
-        fs.renameSync(src, path.join(dir, 'error', `${Date.now()}_${f}`));
-        fs.writeFileSync(path.join(dir, 'error', `${Date.now()}_${f}.fehler.txt`), e.stack || e.message);
-        log.error('hotfolder', `${f}: ${e.message}`);
-      }
-    }
-  } catch (e) {
-    log.error('hotfolder', e.message);
-  } finally { busy = false; }
 }
 
 export function assertItems(items) {

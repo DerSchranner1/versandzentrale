@@ -9,6 +9,8 @@ import * as ship from '../services/shipments.js';
 import { quote } from '../services/rates.js';
 import { completeClientJob, retryJob, agentJobsResolved, agentResult } from '../services/printing.js';
 import { readScale, agentScaleRequests, agentScaleResult, onAgentWork } from '../services/scale.js';
+import { trackShipment, trackingInfo, podDocument, transitStats } from '../services/tracking.js';
+import * as fcc from '../services/fcc.js';
 import * as imp from '../services/importer.js';
 import * as dc from '../services/dayclose.js';
 import * as loads from '../services/loading.js';
@@ -78,6 +80,42 @@ export function registerCore(r) {
     };
   });
 
+  // --- Labeldruck-API (ERP/WMS): Sendung anlegen und Etikett direkt zurückbekommen ----
+  // POST /api/v1/labels?format=zpl|pdf|json  – JSON wie /shipments; Antwort: Etikett(en) roh (ZPL/PDF) oder JSON mit Base64
+  r.post('/api/v1/labels', { role: 'versand' }, async ({ user, body, query, res }) => {
+    const fmt = String(query.format || body.format || 'json').toLowerCase();
+    const input = { ...body, print: body.print === true || query.print === 'true' };
+    if (fmt === 'zpl' || fmt === 'pdf') input.labelFormat = fmt.toUpperCase();
+    if (query.dpi) input.dpi = Number(query.dpi);
+    const result = await ship.createShipment(input, user, { source: 'api' });
+    const sh = result.shipment;
+    const docs = q.all("SELECT id, kind, format, data FROM documents WHERE shipment_id = ? AND kind IN ('label','return_label','customs') ORDER BY parcel_id, id", sh.id);
+    const head = { 'X-Shipment-Id': String(sh.id), 'X-Tracking-Numbers': sh.trackingNumbers.join(','), 'X-Carrier': sh.carrier, ...(result.queued ? { 'X-Queued': 'true' } : {}) };
+    if (fmt === 'zpl') {
+      const zpl = docs.filter(d => d.format === 'ZPL');
+      if (!zpl.length) throw new HttpError(result.queued ? 202 : 422, result.queued ? 'Frachtführer nicht erreichbar – Sendung gepuffert, Etikett folgt (GET /api/v1/shipments/{id})' : 'Kein ZPL-Etikett erhalten');
+      return sendBuffer(res, Buffer.concat(zpl.map(d => Buffer.from(d.data))), 'text/plain; charset=utf-8', null, true, head);
+    }
+    if (fmt === 'pdf') {
+      const pdf = docs.filter(d => d.format === 'PDF');
+      if (pdf.length === 1) return sendBuffer(res, Buffer.from(pdf[0].data), 'application/pdf', `etikett-${sh.id}.pdf`, true, head);
+      if (!pdf.length) throw new HttpError(result.queued ? 202 : 422, result.queued ? 'Frachtführer nicht erreichbar – Sendung gepuffert, Etikett folgt' : 'Kein PDF-Etikett erhalten');
+      // mehrere PDF-Dokumente → JSON
+    }
+    return { shipmentId: sh.id, trackingNumbers: sh.trackingNumbers, carrier: sh.carrier, product: sh.product, cost: sh.cost, queued: !!result.queued, warnings: result.warnings,
+      labels: docs.map(d => ({ id: d.id, kind: d.kind, format: d.format, data: Buffer.from(d.data).toString('base64') })) };
+  });
+  // POST /api/v1/labels/csv  – CSV (Semikolon/Komma, Kopfzeile) im Rumpf, je Zeile eine Sendung; Antwort: Ergebnis-CSV
+  r.post('/api/v1/labels/csv', { role: 'versand', raw: true }, async ({ user, body, query, res }) => {
+    const text = body.subarray(0, 3).toString('latin1') === '\xEF\xBB\xBF' ? body.toString('utf8') : (query.encoding === 'latin1' ? body.toString('latin1') : body.toString('utf8'));
+    const items = imp.parseCsv(text);
+    imp.assertItems(items);
+    const results = await imp.batchShip(items, { clientId: scopeClient(user, query.clientId ? +query.clientId : null), stationId: query.stationId ? +query.stationId : user.stationId, print: query.print !== 'false', source: 'api' }, user);
+    audit(user, 'labels.csv', 'batch', null, { count: items.length, ok: results.filter(x => x.ok).length });
+    const lines = ['Zeile;Referenz;Status;Sendungsnummern;Sendung;Fehler', ...results.map(x => [x.row, x.reference ?? '', x.ok ? 'OK' : 'FEHLER', (x.trackingNumbers || []).join(' '), x.shipmentId || '', (x.error || '').replace(/[;\r\n]/g, ' ')].join(';'))];
+    sendBuffer(res, Buffer.from('\uFEFF' + lines.join('\r\n') + '\r\n', 'utf8'), 'text/csv; charset=utf-8', 'ergebnis.csv', true);
+  });
+
   // --- Sendungen ---------------------------------------------------------------
   r.post('/api/v1/shipments/validate', { role: 'versand' }, ({ user, body }) => ship.validateShipment(body, user));
   r.post('/api/v1/shipments', { role: 'versand' }, async ({ user, body }) => {
@@ -91,6 +129,15 @@ export function registerCore(r) {
   r.get('/api/v1/shipments', { role: 'leser' }, ({ user, query }) => ship.searchShipments(query, user));
   r.get('/api/v1/shipments/:id', { role: 'leser' }, ({ user, params }) => { assertShipmentAccess(user, +params.id); return ship.shipmentDetail(+params.id); });
   r.post('/api/v1/shipments/:id/cancel', { role: 'versand' }, ({ user, params }) => { assertShipmentAccess(user, +params.id); return ship.cancelShipment(+params.id, user); });
+  // POD: Sendungsstatus und Zustellnachweis
+  r.get('/api/v1/shipments/:id/tracking', { role: 'leser' }, ({ user, params }) => { assertShipmentAccess(user, +params.id); return trackingInfo(+params.id); });
+  r.post('/api/v1/shipments/:id/tracking', { role: 'versand' }, ({ user, params }) => { assertShipmentAccess(user, +params.id); return trackShipment(+params.id, { force: true }); });
+  r.get('/api/v1/shipments/:id/pod', { role: 'leser' }, ({ user, params, res }) => {
+    assertShipmentAccess(user, +params.id);
+    const d = podDocument(+params.id);
+    sendBuffer(res, d.data, d.format === 'PDF' ? 'application/pdf' : 'image/png', d.filename, true);
+  });
+  r.get('/api/v1/tracking/transit-times', { role: 'leser' }, ({ user, query }) => transitStats({ from: query.from || '2000-01-01', to: query.to || '2999-12-31', clientId: user.clientId || (query.clientId ? +query.clientId : null) }));
   // Notbetrieb: gepufferte Sendung sofort erneut übertragen
   r.post('/api/v1/shipments/:id/retry', { role: 'versand' }, async ({ user, params }) => {
     assertShipmentAccess(user, +params.id);
@@ -261,6 +308,17 @@ export function registerCore(r) {
   // --- Waage (Netzwerkwaage oder über den Druckagenten) --------------------------
   r.post('/api/v1/scale/read', { role: 'versand' }, async ({ user, body }) => readScale(Number(body.stationId) || user.stationId));
   r.post('/api/v1/agent/jobs/:id/result', { role: 'agent' }, ({ user, params, body }) => { agentResult(user.id, +params.id, body.ok !== false, body.error); return { ok: true }; });
+
+  // --- FCC: Frachtkosten, Rechnungsprüfung, Einsparpotenzial ---------------------
+  const period = (query) => ({ from: query.from || new Date(Date.now() - 30 * 86400_000).toLocaleDateString('sv-SE'), to: query.to || new Date().toLocaleDateString('sv-SE') });
+  r.get('/api/v1/fcc/summary', { role: 'leser' }, ({ user, query }) => fcc.costSummary({ ...period(query), clientId: user.clientId || (query.clientId ? +query.clientId : null) }));
+  r.get('/api/v1/fcc/optimize', { role: 'leser' }, ({ user, query }) => fcc.optimize({ ...period(query), clientId: user.clientId || (query.clientId ? +query.clientId : null) }));
+  r.get('/api/v1/fcc/invoices', { role: 'admin' }, () => fcc.listInvoices());
+  r.get('/api/v1/fcc/invoices/:id', { role: 'admin' }, ({ params }) => fcc.invoiceDetail(+params.id));
+  r.post('/api/v1/fcc/invoices', { role: 'admin' }, ({ user, body }) => fcc.importInvoice(body, user));
+  r.post('/api/v1/fcc/invoices/columns', { role: 'admin' }, ({ body }) => { const rows = imp.parseCsv(String(body.csv || '')); const headers = rows.length ? Object.keys(rows[0]) : []; return { headers, detected: fcc.detectColumns(headers), sample: rows.slice(0, 5) }; });
+  r.put('/api/v1/fcc/invoices/:id', { role: 'admin' }, ({ user, params, body }) => fcc.setInvoiceStatus(+params.id, body.status, body.note, user));
+  r.delete('/api/v1/fcc/invoices/:id', { role: 'admin' }, ({ user, params }) => fcc.deleteInvoice(+params.id, user));
 
   // --- Frachtführer-Infos (z. B. für ERP) ---------------------------------------
   r.get('/api/v1/carriers', { role: 'leser' }, () => carrierInfo().map(({ accountFields, ...c }) => c));

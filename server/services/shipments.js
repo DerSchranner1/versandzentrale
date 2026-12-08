@@ -3,7 +3,7 @@ import { q, json, tx, getSetting } from '../db.js';
 import { getCarrier, impl, localLabels } from '../carriers/index.js';
 import { loadAccount, getClient, listAccounts, getStation } from './masterdata.js';
 import { labelSpecForPrinter, printDocuments, getPrinter } from './printing.js';
-import { quote, listRates, priceFor } from './rates.js';
+import { quote, tableFor, calcCost } from './rates.js';
 import { checkAddress, splitStreet } from '../../shared/address.js';
 import { needsCustoms } from '../../shared/countries.js';
 import { HttpError } from '../http.js';
@@ -177,10 +177,11 @@ function labelPrinterFor(s, input) {
   return null;
 }
 
-function priceOf(s) {
-  const t = listRates().find(r => r.active && r.carrier === s.account.carrier && r.product === s.product);
-  return t ? priceFor(t, { country: s.consignee.country, postalCode: s.consignee.postalCode, parcels: s.parcels, services: s.services }) : null;
+function costOf(s) {
+  const t = tableFor(s.account.carrier, s.product);
+  return t ? calcCost(t, { country: s.consignee.country, postalCode: s.consignee.postalCode, parcels: s.parcels, services: s.services, shipDate: s.shipDate }) : null;
 }
+const priceOf = (s) => costOf(s)?.total ?? null;
 
 export function ctxFor(account, shipmentId) {
   return { carrier: account.carrier, carrierName: getCarrier(account.carrier).name, account, shipmentId };
@@ -219,7 +220,7 @@ function shipmentRow(s, user, source, labelSpec) {
     customs: s.customs || null, dangerous_goods: s.dangerousGoods || null,
     parcel_count: s.parcels.length, total_weight: Math.round(s.parcels.reduce((a, p) => a + (p.weight || 0), 0) * 1000) / 1000,
     name1: s.consignee.name1, postal_code: s.consignee.postalCode, city: s.consignee.city, country: s.consignee.country,
-    cost: priceOf(s), currency: 'EUR', label_format: labelSpec.type, order_id: s.orderId || null, station_id: s.station?.id || null,
+    ...(() => { const c = costOf(s); return { cost: c?.total ?? null, cost_detail: c ? JSON.stringify(c) : null }; })(), currency: 'EUR', label_format: labelSpec.type, order_id: s.orderId || null, station_id: s.station?.id || null,
     created_by: user?.username || null, source, connection: s.account.config?.connection || 'online',
   };
 }
@@ -254,6 +255,7 @@ export async function createShipment(input, user, { source = 'dialog' } = {}) {
   const printer = labelPrinterFor(s, input);
   let labelSpec = labelSpecForPrinter(printer);
   if (input.labelFormat === 'PDF' || input.labelFormat === 'ZPL') labelSpec = { ...labelSpec, type: input.labelFormat };
+  if ([203, 300, 600].includes(Number(input.dpi))) labelSpec = { ...labelSpec, dpi: Number(input.dpi) };
 
   let result;
   const logMark = q.get('SELECT COALESCE(MAX(id), 0) AS m FROM comm_log').m;
@@ -376,6 +378,8 @@ export function shipmentDetail(id) {
     carrierData: json(r.carrier_data, {}), labelFormat: r.label_format, error: r.error,
     orderId: r.order_id, dayCloseId: r.day_close_id, stationId: r.station_id, createdBy: r.created_by, source: r.source,
     createdAt: r.created_at, cancelledAt: r.cancelled_at, closedAt: r.closed_at, notifiedAt: r.notified_at,
+    deliveryStatus: r.delivery_status, deliveredAt: r.delivered_at, deliveredTo: r.delivered_to, lastEvent: r.last_event, trackingCheckedAt: r.tracking_checked_at,
+    costDetail: json(r.cost_detail), invoicedCost: r.invoiced_cost,
     parcels, documents, printJobs: jobs,
   };
 }
@@ -387,6 +391,10 @@ export function searchShipments(f = {}, user) {
   if (f.carrier) { where.push('s.carrier = :carrier'); p.carrier = f.carrier; }
   if (f.accountId) { where.push('s.carrier_account_id = :acc'); p.acc = Number(f.accountId); }
   if (f.status) { where.push('s.status = :status'); p.status = f.status; }
+  if (f.delivery) {
+    if (f.delivery === 'open') where.push("s.status IN ('created','closed') AND (s.delivery_status IS NULL OR s.delivery_status NOT IN ('delivered','returned'))");
+    else { where.push('s.delivery_status = :dlv'); p.dlv = f.delivery; }
+  }
   if (f.from) { where.push('s.ship_date >= :from'); p.from = f.from; }
   if (f.to) { where.push('s.ship_date <= :to'); p.to = f.to; }
   if (f.reference) { where.push('s.reference = :ref'); p.ref = f.reference; }
@@ -398,7 +406,7 @@ export function searchShipments(f = {}, user) {
   const limit = Math.min(500, Number(f.limit) || 50), offset = Number(f.offset) || 0;
   const total = q.get(`SELECT COUNT(*) AS n FROM shipments s ${w}`, p).n;
   const rows = q.all(`SELECT s.id, s.client_id, s.carrier, s.product, s.mode, s.status, s.reference, s.ship_date, s.name1, s.postal_code, s.city, s.country,
-                             s.parcel_count, s.total_weight, s.cost, s.tracking_numbers, s.created_at, s.created_by, s.day_close_id, a.name AS account_name
+                             s.parcel_count, s.total_weight, s.cost, s.invoiced_cost, s.tracking_numbers, s.created_at, s.created_by, s.day_close_id, s.delivery_status, s.delivered_at, a.name AS account_name
                       FROM shipments s LEFT JOIN carrier_accounts a ON a.id = s.carrier_account_id ${w}
                       ORDER BY s.id DESC LIMIT ${limit} OFFSET ${offset}`, p);
   return { total, rows: rows.map(r => ({ ...r, trackingNumbers: (r.tracking_numbers || '').split(',').filter(Boolean), carrierName: getCarrier(r.carrier).name })) };

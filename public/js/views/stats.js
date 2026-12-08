@@ -21,9 +21,12 @@ export async function render(root) {
   } }, l)));
 
   async function load() {
-    let d;
-    try { d = await get(`/stats${qs({ from, to, clientId: state.meta.clients.length > 1 ? state.clientId : '' })}`); }
-    catch (e) { toast(e.message, 'err'); return; }
+    let d, tt = [];
+    try {
+      [d, tt] = await Promise.all([get(`/stats${qs({ from, to, clientId: state.meta.clients.length > 1 ? state.clientId : '' })}`), get(`/tracking/transit-times${qs({ from, to })}`).catch(() => [])]);
+    } catch (e) { toast(e.message, 'err'); return; }
+    const carName = (id) => state.meta.carriers.find(c => c.id === id)?.name || id;
+    const prodName = (c, p) => state.meta.carriers.find(x => x.id === c)?.products.find(x => x.code === p)?.name || p;
     const t = d.totals;
     // Tage lückenlos
     const days = [];
@@ -56,9 +59,12 @@ export async function render(root) {
             simpleTable(['Stunde', 'Sendungen'], d.byHour.map(r => [`${r.hour}:00`, r.n]))),
           chartPanel('Zusatzleistungen', d.services.length ? barList({ items: d.services.map(r => ({ label: r.label, value: r.n })), labelWidth: 230 }) : h('div.empty', 'Keine'),
             simpleTable(['Service', 'Sendungen'], d.services.map(r => [r.label, r.n]))),
+          h('div.panel', h('div.panel-h', h('h2', 'Laufzeiten (zugestellte Sendungen, Werktage)')), h('div.panel-b', tt.length
+            ? simpleTable(['Produkt', 'Zugestellt', 'Ø Werktage', 'E+1', '1 Tag', '2 Tage', '3+ Tage'], tt.map(r => [`${carName(r.carrier)} – ${prodName(r.carrier, r.product)}`, r.n, nf(r.avgDays, 1), `${nf(r.nextDayRate, 1)} %`, r.dist[1] || 0, r.dist[2] || 0, (r.dist[3] || 0) + (r.dist[4] || 0) + (r.dist[5] || 0)]))
+            : h('div.small.muted', 'Noch keine zugestellten Sendungen – der Zustellstatus wird automatisch abgefragt (Einstellungen → Sendungsstatus).'))),
           h('div.panel', h('div.panel-h', h('h2', 'Benutzer & Quellen')), h('div.panel-b.grid.g2',
             simpleTable(['Benutzer', 'Sendungen', 'Packstücke'], d.byUser.map(r => [r.user, r.n, r.parcels])),
-            simpleTable(['Quelle', 'Sendungen'], d.bySource.map(r => [{ dialog: 'Versandmaske', api: 'REST-API', stapel: 'Stapeldruck', hotfolder: 'Hotfolder' }[r.source] || r.source, r.n])))),
+            simpleTable(['Quelle', 'Sendungen'], d.bySource.map(r => [{ dialog: 'Versandmaske', api: 'REST-API', stapel: 'Stapeldruck', hotfolder: 'Hotfolder', datenbank: 'Datenbank-Schnittstelle', import: 'Import' }[r.source] || r.source, r.n])))),
           h('div.panel', h('div.panel-h', h('h2', 'Schnittstellen zu den Frachtführern')), h('div.panel-b', d.api.length
             ? simpleTable(['Frachtführer', 'Aufrufe', 'Fehler', 'Fehlerquote', 'Ø Antwortzeit'], d.api.map(r => [r.carrierName, r.calls, r.errors, `${nf(r.errors / r.calls * 100, 1)} %`, `${r.avgMs} ms`]))
             : h('div.small.muted', 'Keine Aufrufe im Zeitraum (Simulationsmodus ruft keine Schnittstellen auf).')))),

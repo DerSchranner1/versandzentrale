@@ -11,13 +11,22 @@ Ein Frachtführer ist ein Modul unter `server/carriers/<id>/index.js`, das ein O
 5. Test mit nachgebauter Schnittstelle schreiben (Muster: `test/carriers.test.js`).
 6. Optional: Farbe für das Kürzel in `public/css/app.css` (`.car.<id>`) und eine Beispiel-Preistabelle.
 
+Zusätzliche, optionale Operationen:
+
+- `track(ctx, parcels)` → `[{ trackingNumber, status, events: [{ time, code, status, text, location }], deliveredAt, recipient, pod?: { format, data } }]` – für den Sendungsstatus (POD). `status`: `pre-transit`, `transit`, `out-for-delivery`, `delivered`, `exception`, `returned`, `unknown`.
+- `localLabels(account)` → `true`, wenn das Konto Etiketten selbst erzeugt (Offline-Betrieb wie DPD). Dann läuft es auch im Simulationsmodus durch das Modul (Testetiketten) statt durch den Simulator.
+- `closeDay` darf `transfers: [{ filename, content, semaphore }]` zurückgeben – die Dateien überträgt versandzentrale nach den Einstellungen im Konto (`transferMode`, `transferDirectory`, `transferCommand`) und wiederholt bei Fehlern.
+- Offline-Nummern: `nextNumber(accountId, name)` aus `server/services/numbers.js` (Nummernkreise pflegt der Admin unter *Offline & EDI*), Prüfziffern `mod3736` und `mod10`.
+
+Gute Vorlagen: `dhl/` (REST + OAuth), `gls/` (REST), `dpd/` (SOAP online, eigene Etiketten + EDI-Datei offline).
+
 ## Schnittstelle des Moduls
 
 ```js
 export default {
-  id: 'dpd',                       // Kürzel, klein
-  name: 'DPD',                     // Anzeigename
-  color: '#dc0032',
+  id: 'ups',                       // Kürzel, klein
+  name: 'UPS',                     // Anzeigename
+  color: '#351c15',
   products: [{ code, name, maxWeight, zone }],     // zone: domestic | international | europe | all
   services: [{ code, label, type, products, options?, fields?, max?, help? }],
   accountFields: [{ key, label, type, secret?, required?: ['sandbox','production'], default?, options?, group?, help?, pattern? }],

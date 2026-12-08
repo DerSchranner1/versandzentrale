@@ -44,6 +44,20 @@ Ohne Installation: PDF-Etiketten öffnen den Druckdialog des Browsers. Für Etik
 ### 5. Server-Befehl / Datei
 *Befehl auf dem Server*: z. B. `lp -d zebra -o raw {file}` (CUPS auf dem Server). *Datei*: schreibt jedes Dokument in ein Verzeichnis – für vorhandene Drucksysteme, die einen Ordner überwachen.
 
+## Waagen
+
+Je Packplatz unter *Einstellungen → Packplätze → Waage*:
+
+| Anschluss | Wann | Was einstellen |
+|---|---|---|
+| **Browser (Web Serial)** | Waage per USB/RS-232 am PC des Packplatzes, Chrome oder Edge, Seite über HTTPS oder localhost | Baudrate usw. – beim ersten Wiegen fragt der Browser einmal nach dem COM-Port |
+| **COM-Port am Druckagenten** | Waage am PC mit Druckagent (auch ohne Chrome, auch Linux) | Druckagent, Port (`COM3` bzw. `/dev/ttyUSB0`), Baudrate, Datenbits, Parität, Stoppbits |
+| **Netzwerkwaage (TCP)** | Waage mit LAN-Schnittstelle oder Seriell-Ethernet-Wandler (z. B. Moxa NPort, Port 4001) | IP-Adresse und TCP-Port – der Server liest direkt |
+
+Für alle gilt: **Abfragebefehl** (leer, wenn die Waage dauernd sendet; sonst z. B. `S\r\n` bei SICS/Mettler, `W\r\n` oder ENQ `\x05`) und **Erkennung** (regulärer Ausdruck, Gruppe 1 = Gewicht, Standard: erste Zahl vor „kg“; Einheit kg oder g). Grundwerte unter *Einstellungen → Einstellungen → Waage*, je Packplatz überschreibbar. „Waage testen“ im Packplatz-Dialog zeigt Gewicht und empfangenen Text. In der Versandmaske wiegt **F6** bzw. der Knopf „Waage“ das nächste leere Packstück.
+
+Der Druckagent liest unter Windows über `windows/scale-read.ps1` (.NET SerialPort, liegt neben `print-agent.js`), unter Linux/macOS über `stty`. Der Benutzer des Agenten braucht Zugriff auf den Port (Linux: Gruppe `dialout`).
+
 ## PDF auf ZPL-Druckern
 Wird ein PDF (z. B. eine Liste) an einen ZPL-Drucker geschickt, wandelt der Server es mit `pdftoppm` in eine Grafik um (`^GFA`). Dafür auf dem Server *poppler-utils* installieren (im Docker-Image enthalten). Einstellungen → System zeigt, ob es verfügbar ist.
 

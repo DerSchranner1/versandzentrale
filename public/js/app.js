@@ -12,6 +12,7 @@ const ROUTES = [
   { path: 'verladung', title: 'Verladekontrolle', grp: 'Versand', role: 'leser', load: () => import('./views/loading.js') },
   { path: 'adressen', title: 'Adressbuch', grp: 'Daten', role: 'leser', load: () => import('./views/addresses.js') },
   { path: 'statistik', title: 'Statistik', grp: 'Daten', role: 'leser', load: () => import('./views/stats.js') },
+  { path: 'frachtkosten', title: 'Frachtkosten', grp: 'Daten', role: 'leser', load: () => import('./views/freight.js') },
   { path: 'protokoll', title: 'Protokolle', grp: 'Administration', role: 'admin', load: () => import('./views/logs.js') },
   { path: 'admin', title: 'Einstellungen', grp: 'Administration', role: 'admin', load: () => import('./views/admin.js') },
 ];

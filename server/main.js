@@ -4,7 +4,7 @@ import path from 'node:path';
 import { config, ROOT } from './config.js';
 import * as db from './db.js';
 import { q } from './db.js';
-import { Router, HttpError, readJson, sendJson, serveStatic, clientIp } from './http.js';
+import { Router, HttpError, readJson, readBody, sendJson, serveStatic, clientIp } from './http.js';
 import { authenticate, requireRole, ensureAdmin } from './auth.js';
 import { log } from './log.js';
 import { registerCore } from './api/core.js';
@@ -71,7 +71,8 @@ export function createApp() {
           requireRole(user, opts.role || 'admin');
           if (user.mustChangePassword && !opts.allowPwChange) throw new HttpError(403, 'Bitte zuerst das Passwort ändern', { code: 'PASSWORD_CHANGE_REQUIRED' });
         }
-        const body = mutating ? await readJson(req) : {};
+        // Routen mit opts.raw bekommen den Rohinhalt (z. B. CSV), alle anderen JSON
+        const body = mutating ? (opts.raw ? await readBody(req) : await readJson(req)) : {};
         const query = Object.fromEntries(url.searchParams);
         const result = await handler({ req, res, params: m.params, query, body, user, ip });
         if (!res.headersSent && !res.writableEnded) sendJson(res, 200, result ?? { ok: true });

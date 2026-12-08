@@ -57,7 +57,7 @@ export function toast(text, type = '', ms = 4000) {
 }
 
 export function carTag(carrier, name) {
-  return h(`span.car.${['dhl', 'gls'].includes(carrier) ? carrier : 'other'}`, name || carrier.toUpperCase());
+  return h(`span.car.${['dhl', 'gls', 'dpd'].includes(carrier) ? carrier : 'other'}`, name || carrier.toUpperCase());
 }
 
 const STATUS = { created: ['offen', 'info'], closed: ['abgeschlossen', 'ok'], cancelled: ['storniert', 'err'], error: ['Fehler', 'err'], ok: ['OK', 'ok'], partial: ['teilweise', 'warn'], done: ['gedruckt', 'ok'], queued: ['wartet', 'warn'], sending: ['sendet', 'warn'], client: ['Browser', 'info'], open: ['offen', 'info'], shipped: ['versendet', 'ok'] };

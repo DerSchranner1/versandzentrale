@@ -38,6 +38,8 @@ function charWidth(code, font) {
   const map = { 0xC4: 65, 0xD6: 79, 0xDC: 85, 0xE4: 97, 0xF6: 111, 0xFC: 117, 0xC9: 69, 0xE9: 101, 0xE8: 101, 0xE0: 97, 0xE1: 97, 0xF3: 111, 0xED: 105, 0xFA: 117, 0xE7: 99, 0xC7: 67, 0xF1: 110 };
   if (map[code]) return table[map[code] - 32];
   if (code === 0xDF) return 611;
+  if (code === 0xD8) return 778; // Ø
+  if (code === 0xF8) return 611; // ø
   if (code === 0x80) return 556;
   if (code === 0xB0) return 400;
   return 556;

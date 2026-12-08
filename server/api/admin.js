@@ -19,6 +19,7 @@ import { str } from '../util.js';
 import { listRanges, saveRange } from '../services/numbers.js';
 import { importRouting, routingInfo } from '../carriers/dpd/routing.js';
 import { listTransfers, getTransfer, sendTransfer } from '../services/transfers.js';
+import * as ifc from '../services/interfaces.js';
 
 const A = { role: 'admin' };
 const DRIVERS = ['raw-tcp', 'command', 'browser', 'zebra-browser-print', 'agent', 'file'];
@@ -155,6 +156,8 @@ export function registerAdmin(r) {
       scale: getSetting('scale', { enabled: false, baudRate: 9600, command: '', pattern: '([0-9]+[.,][0-9]+)\\s*kg' }),
       hotfolder: { enabled: false, mode: 'orders', directory: config.hotfolder, print: true, ...getSetting('hotfolder', {}) },
       mail: { ...mail, passwordSet },
+      pod: { enabled: getSetting('podEnabled', true), intervalHours: getSetting('podIntervalHours', 3), firstCheckHours: getSetting('podFirstCheckHours', 2), maxDays: getSetting('podMaxDays', 30), batch: getSetting('podBatch', 50) },
+      fcc: { tolerance: getSetting('fccTolerance', { abs: 0.05, percent: 1 }), fuelSurcharges: getSetting('fuelSurcharges', {}) },
     };
   });
   r.put('/api/v1/admin/settings', A, ({ user, body }) => {
@@ -170,6 +173,24 @@ export function registerAdmin(r) {
       setSetting('hotfolder', hf);
     }
     if (body.mail) saveMailSettings(body.mail);
+    if (body.pod) {
+      setSetting('podEnabled', body.pod.enabled !== false);
+      setSetting('podIntervalHours', Math.min(48, Math.max(0.25, Number(body.pod.intervalHours) || 3)));
+      setSetting('podFirstCheckHours', Math.min(48, Math.max(0, Number(body.pod.firstCheckHours) || 0)));
+      setSetting('podMaxDays', Math.min(120, Math.max(3, Number(body.pod.maxDays) || 30)));
+      setSetting('podBatch', Math.min(500, Math.max(1, Number(body.pod.batch) || 50)));
+    }
+    if (body.fcc) {
+      if (body.fcc.tolerance) setSetting('fccTolerance', { abs: Math.max(0, Number(body.fcc.tolerance.abs) || 0), percent: Math.max(0, Number(body.fcc.tolerance.percent) || 0) });
+      if (body.fcc.fuelSurcharges) {
+        const fs = {};
+        for (const [carrier, list] of Object.entries(body.fcc.fuelSurcharges)) {
+          getCarrier(carrier);
+          fs[carrier] = (Array.isArray(list) ? list : []).filter(x => /^\d{4}-\d{2}$/.test(x.from) && Number.isFinite(Number(x.percent))).map(x => ({ from: x.from, percent: Number(x.percent) })).sort((a, b) => a.from.localeCompare(b.from));
+        }
+        setSetting('fuelSurcharges', fs);
+      }
+    }
     audit(user, 'einstellungen.aendern', 'settings', null, Object.keys(body));
     return { ok: true };
   });
@@ -198,6 +219,16 @@ export function registerAdmin(r) {
   r.get('/api/v1/admin/transfers', A, ({ query }) => listTransfers({ dayCloseId: query.dayCloseId ? +query.dayCloseId : null, accountId: query.accountId ? +query.accountId : null, limit: Math.min(500, +query.limit || 100) }));
   r.get('/api/v1/admin/transfers/:id/content', A, ({ params, res }) => { const t = getTransfer(+params.id); sendBuffer(res, Buffer.from(t.content), 'text/plain; charset=ISO-8859-1', t.filename, false); });
   r.post('/api/v1/admin/transfers/:id/send', A, async ({ user, params }) => { audit(user, 'edi.senden', 'transfer', params.id); return sendTransfer(+params.id); });
+
+  // --- Schnittstellen zum Labeldruck (Datenbank, Hotfolder) -----------------------
+  r.get('/api/v1/admin/interfaces', A, () => ({ list: ifc.listInterfaces(), drivers: ifc.DRIVERS, defaults: { database: ifc.DB_DEFAULTS, hotfolder: { ...ifc.HOTFOLDER_DEFAULTS, directory: config.hotfolder } } }));
+  r.get('/api/v1/admin/interfaces/template', A, ({ query }) => ({ sql: ifc.tableTemplate(query.driver || 'mssql', query.table || 'vz_versandauftraege') }));
+  r.post('/api/v1/admin/interfaces', A, ({ user, body }) => ifc.saveInterface(body, null, user));
+  r.put('/api/v1/admin/interfaces/:id', A, ({ user, params, body }) => ifc.saveInterface(body, +params.id, user));
+  r.delete('/api/v1/admin/interfaces/:id', A, ({ user, params }) => ifc.deleteInterface(+params.id, user));
+  r.post('/api/v1/admin/interfaces/:id/test', A, ({ params }) => ifc.testInterface(+params.id));
+  r.post('/api/v1/admin/interfaces/:id/run', A, ({ params }) => ifc.runInterface(+params.id, { force: true }));
+  r.get('/api/v1/admin/interfaces/:id/log', A, ({ params, query }) => ifc.interfaceLog(+params.id, +query.limit || 200));
 
   // --- System -------------------------------------------------------------------
   r.get('/api/v1/admin/system', A, async () => {

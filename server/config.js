@@ -37,6 +37,8 @@ export const config = {
   // Tests: Frachtführer-URLs überschreiben (z. B. Mock-Server)
   dhlBaseUrl: pick('VZ_DHL_BASE_URL', 'dhlBaseUrl', null),
   dhlAuthUrl: pick('VZ_DHL_AUTH_URL', 'dhlAuthUrl', null),
+  dhlTrackUrl: pick('VZ_DHL_TRACK_URL', 'dhlTrackUrl', null),
+  dhlTrackGapMs: Number(pick('VZ_DHL_TRACK_GAP_MS', 'dhlTrackGapMs', 5000)),
   silent: String(pick('VZ_SILENT', 'silent', 'false')) === 'true',
 };
 

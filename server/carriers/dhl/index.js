@@ -5,6 +5,7 @@ import { toIso3, needsCustoms, EU } from '../../../shared/countries.js';
 import { cut } from '../../../shared/address.js';
 import { config } from '../../config.js';
 import { offlineNotReady, offlineStatus } from './offline.js';
+import { q } from '../../db.js';
 
 const isOffline = (account) => account?.config?.connection === 'offline';
 
@@ -88,6 +89,8 @@ export const ACCOUNT_FIELDS = [
   { key: 'retourePrintFormat', label: 'Format Retourenetikett', type: 'select', options: [['', 'wie Versandetikett'], ...PRINT_FORMATS], default: '', group: 'Etiketten' },
   { key: 'combine', label: 'Dokumente zusammenfassen (Label + Retoure + Zoll)', type: 'checkbox', default: true, group: 'Etiketten' },
   { key: 'mustEncode', label: 'Nur leitcodierbare Adressen akzeptieren', type: 'checkbox', default: false },
+  { key: 'trackingApiKey', label: 'API-Key „Shipment Tracking – Unified“ (leer = wie oben)', type: 'password', secret: true, group: 'Sendungsstatus (POD)' },
+  { key: 'trackingDailyLimit', label: 'Abfragen je Tag (Kontingent laut developer.dhl.com)', type: 'text', default: '250', pattern: '^\\d+$', group: 'Sendungsstatus (POD)' },
   { key: 'codAccountHolder', label: 'Nachnahme: Kontoinhaber', type: 'text', group: 'Nachnahme' },
   { key: 'codIban', label: 'Nachnahme: IBAN', type: 'text', group: 'Nachnahme' },
   { key: 'codBic', label: 'Nachnahme: BIC', type: 'text', group: 'Nachnahme' },
@@ -458,6 +461,73 @@ export async function testConnection(ctx) {
   return { ok: true, message: `Verbunden – API ${r.json?.amp?.version || r.json?.version || ''}`.trim() };
 }
 
+// ---------------------------------------------------------------------------
+// Sendungsstatus und Zustellnachweis: DHL Shipment Tracking – Unified
+// ---------------------------------------------------------------------------
+const TRACK_URL = 'https://api-eu.dhl.com/track/shipments';
+let lastTrackCall = 0;
+
+export function mapDhlStatus(code, text = '') {
+  const t = String(text);
+  if (/zugestellt|delivered/i.test(code) || code === 'delivered') return 'delivered';
+  if (/zurück|return/i.test(t)) return 'returned';
+  if (code === 'failure') return 'exception';
+  if (/zustellfahrzeug|in zustellung|out for delivery/i.test(t)) return 'out-for-delivery';
+  if (code === 'pre-transit') return 'pre-transit';
+  if (code === 'transit') return 'transit';
+  return 'unknown';
+}
+
+function useQuota(account) {
+  const limit = Number(cfg(account).trackingDailyLimit) || 250;
+  const key = `dhl_track_quota_${account.id}`;
+  const today = new Date().toISOString().slice(0, 10);
+  const r = q.get('SELECT value FROM settings WHERE key = ?', key);
+  const cur = r ? JSON.parse(r.value) : null;
+  const used = cur?.date === today ? cur.count : 0;
+  if (used >= limit) throw new CarrierError(`DHL-Sendungsverfolgung: Tageskontingent (${limit}) erschöpft – morgen geht es weiter`, { status: 429 });
+  q.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, JSON.stringify({ date: today, count: used + 1 }));
+}
+
+export async function track(ctx, parcels) {
+  const c = cfg(ctx.account);
+  const key = c.trackingApiKey || c.apiKey;
+  if (!key) throw new CarrierError('DHL-Sendungsverfolgung: API-Key fehlt');
+  const out = [];
+  for (const p of parcels) {
+    // DHL begrenzt die Abfragefrequenz – mindestens 5 s Abstand (im Test abschaltbar)
+    const gap = Number(config.dhlTrackGapMs ?? 5000);
+    const wait = lastTrackCall + gap - Date.now();
+    if (wait > 0) await new Promise(r => setTimeout(r, wait));
+    lastTrackCall = Date.now();
+    useQuota(ctx.account);
+    const url = `${config.dhlTrackUrl || TRACK_URL}?trackingNumber=${encodeURIComponent(p.trackingNumber)}&service=parcel-de&language=de&requesterCountryCode=DE`;
+    const r = await carrierFetch(ctx, 'tracking', { url, headers: { 'DHL-API-Key': key, Accept: 'application/json' } });
+    if (r.status === 404) { out.push({ trackingNumber: p.trackingNumber, status: 'unknown', events: [] }); continue; }
+    if (r.status === 429) throw new CarrierError('DHL-Sendungsverfolgung: Kontingent erschöpft (HTTP 429)', { status: 429 });
+    if (!r.ok) throw new CarrierError(`DHL-Sendungsverfolgung: ${r.json?.detail || r.json?.title || `HTTP ${r.status}`}`, { status: r.status });
+    const sh = r.json?.shipments?.[0] || {};
+    const loc = (l) => l?.address?.addressLocality || l?.address?.postalCode || null;
+    const events = (sh.events || []).map(e => ({ time: e.timestamp, code: e.statusCode || e.status, status: mapDhlStatus(e.statusCode, e.description || e.status), text: e.description || e.status, location: loc(e.location) }));
+    const status = mapDhlStatus(sh.status?.statusCode, sh.status?.description || sh.status?.status);
+    const pod = sh.details?.proofOfDelivery;
+    let podDoc = null;
+    // API-Key nur an DHL-Adressen schicken (bzw. an die im Test eingestellte Tracking-URL)
+    const trusted = (() => { try { const u = new URL(pod.documentUrl); return u.protocol === 'https:' && /(^|\.)dhl\.(com|de)$/i.test(u.hostname) || (config.dhlTrackUrl && new URL(config.dhlTrackUrl).host === u.host); } catch { return false; } })();
+    if (pod?.documentUrl && trusted) {
+      const d = await carrierFetch(ctx, 'pod', { url: pod.documentUrl, headers: { 'DHL-API-Key': key }, binary: true }).catch(() => null);
+      if (d?.ok && d.buffer?.subarray(0, 5).toString('latin1') === '%PDF-') podDoc = { format: 'PDF', data: d.buffer };
+    }
+    out.push({
+      trackingNumber: p.trackingNumber, status, events,
+      deliveredAt: status === 'delivered' ? (pod?.timestamp || sh.status?.timestamp) : null,
+      recipient: pod?.signed?.name || [pod?.signed?.givenName, pod?.signed?.familyName].filter(Boolean).join(' ') || sh.details?.receiver?.name || null,
+      pod: podDoc,
+    });
+  }
+  return out;
+}
+
 export default {
   id: 'dhl',
   name: 'DHL Paket',
@@ -476,5 +546,5 @@ export default {
   trackingUrl: (n) => `https://www.dhl.de/de/privatkunden/dhl-sendungsverfolgung.html?piececode=${encodeURIComponent(n)}`,
   /** Offline-Konten laufen nie über den Simulator, damit der fehlende Offline-Teil sichtbar bleibt */
   localLabels: (account) => isOffline(account),
-  validate, createShipment, cancelShipment, reprint, closeDay, testConnection, buildRequest,
+  validate, createShipment, cancelShipment, reprint, closeDay, testConnection, buildRequest, track,
 };

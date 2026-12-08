@@ -32,10 +32,11 @@ export async function carrierFetch(ctx, operation, req) {
   const started = Date.now();
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), req.timeout || config.carrierTimeout);
-  let res, text = '', error = null;
+  let res, text = '', buffer = null, error = null;
   try {
     res = await fetch(req.url, { method: req.method || 'GET', headers, body, signal: ac.signal });
-    text = await res.text();
+    if (req.binary) { buffer = Buffer.from(await res.arrayBuffer()); text = `[${buffer.length} Bytes ${res.headers.get('content-type') || ''}]`; }
+    else text = await res.text();
   } catch (e) {
     error = e.name === 'AbortError' ? `Zeitüberschreitung nach ${(req.timeout || config.carrierTimeout) / 1000} s` : (e.cause?.message || e.message);
   } finally { clearTimeout(timer); }
@@ -51,8 +52,8 @@ export async function carrierFetch(ctx, operation, req) {
   if (error) throw new CarrierError(`${ctx.carrierName || ctx.carrier}: keine Verbindung (${error})`, { retryable: true });
 
   let json = null;
-  if (text) { try { json = JSON.parse(text); } catch { /* kein JSON */ } }
-  return { status: res.status, ok: res.ok, headers: respHeaders, text, json };
+  if (text && !req.binary) { try { json = JSON.parse(text); } catch { /* kein JSON */ } }
+  return { status: res.status, ok: res.ok, headers: respHeaders, text, json, buffer };
 }
 
 function pickHeaders(h) {

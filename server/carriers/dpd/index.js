@@ -303,19 +303,31 @@ export async function testConnection(ctx) {
 // ---------------------------------------------------------------------------
 // Sendungsstatus (POD) über ParcelLifeCycleService – nur online-Zugangsdaten
 // ---------------------------------------------------------------------------
-export async function track(ctx, trackingNumbers) {
+export function mapDpdStatus(code = '', text = '') {
+  const c = String(code).toUpperCase();
+  if (/DELIVERED/.test(c) || /zugestellt/i.test(text)) return 'delivered';
+  if (/RETURN/.test(c)) return 'returned';
+  if (/COURIER|OUT_FOR_DELIVERY|IN_DELIVERY/.test(c) || /in zustellung/i.test(text)) return 'out-for-delivery';
+  if (/PROBLEM|NOT_DELIVERED|EXCEPTION/.test(c)) return 'exception';
+  if (/DATA|ORDER_RECEIVED|PICKUP_ORDER/.test(c)) return 'pre-transit';
+  return c ? 'transit' : 'unknown';
+}
+
+export async function track(ctx, parcels) {
   const c = cfg(ctx.account);
   if (!c.delisId || !c.password) throw new CarrierError('DPD-Status: DELIS-ID und Passwort im Konto eintragen (auch bei Offline-Anbindung)');
   const out = [];
-  for (const n of trackingNumbers) {
+  for (const p of parcels) {
+    const n = p.trackingNumber;
     const text = await getTrackingData(ctx, c, n);
-    const events = tags(text, 'statusInfo').map(si => ({
-      code: tag(si, 'status'), text: tag(tags(si, 'description')[0] || '', 'text') || tag(si, 'label') || tag(si, 'status'),
-      location: tag(tags(si, 'location')[0] || '', 'content') || tag(si, 'location'),
-      time: dpdDate(tag(tags(si, 'date')[0] || '', 'content') || tag(si, 'date')), reached: tag(si, 'statusHasBeenReached') === 'true',
-    })).filter(e => e.reached !== false && e.time);
-    const delivered = events.find(e => /DELIVERED/i.test(e.code || ''));
-    out.push({ trackingNumber: n, events, status: delivered ? 'delivered' : events.length ? 'transit' : 'unknown', deliveredAt: delivered?.time, recipient: tag(text, 'receiver') || null });
+    const events = tags(text, 'statusInfo').map(si => {
+      const code = tag(si, 'status');
+      const label = tag(tags(si, 'description')[0] || '', 'text') || tag(tags(si, 'label')[0] || '', 'content') || code;
+      return { code, text: label, status: mapDpdStatus(code, label), location: tag(tags(si, 'location')[0] || '', 'content') || null,
+        time: dpdDate(tag(tags(si, 'date')[0] || '', 'content') || tag(si, 'date')), reached: tag(si, 'statusHasBeenReached') !== 'false' };
+    }).filter(e => e.reached && e.time);
+    const last = events.at(-1);
+    out.push({ trackingNumber: n, events, status: last?.status || 'unknown', deliveredAt: last?.status === 'delivered' ? last.time : null, recipient: tag(text, 'receiverName') || null });
   }
   return out;
 }

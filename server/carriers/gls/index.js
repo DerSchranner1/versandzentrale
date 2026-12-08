@@ -285,6 +285,44 @@ export async function testConnection(ctx) {
   return { ok: true, message: `Verbunden mit ${root(ctx.account)} (Contact-ID ${k.contactId || '–'})` };
 }
 
+// ---------------------------------------------------------------------------
+// Sendungsstatus und Zustellnachweis (ShipIT Tracking: /tracking/parceldetails, /tracking/parcelpod)
+// ---------------------------------------------------------------------------
+export function mapGlsStatus(code = '', text = '') {
+  const c = String(code).toUpperCase(), t = String(text);
+  if (/^DELIVERED/.test(c) || /zugestellt|has been delivered|delivered to/i.test(t)) return 'delivered';
+  if (/RETURN|RETOUR/.test(c) || /zurück an|returned/i.test(t)) return 'returned';
+  if (/NOTDELIVERED|DAMAGED|CANCEL/.test(c) || /nicht zugestellt|could not be delivered/i.test(t)) return 'exception';
+  if (/INDELIVERY|OUT_?FOR_?DELIVERY/.test(c) || /in zustellung|out for delivery/i.test(t)) return 'out-for-delivery';
+  if (/PREADVICE|DATA_?RECEIVED/.test(c)) return 'pre-transit';
+  if (c) return 'transit';
+  return 'unknown';
+}
+
+export async function track(ctx, parcels) {
+  const base = root(ctx.account);
+  const out = [];
+  for (const p of parcels) {
+    const id = p.carrierData?.trackId || p.trackingNumber;
+    const r = await carrierFetch(ctx, 'tracking', { method: 'POST', url: `${base}/tracking/parceldetails`, headers: headers(ctx.account), json: { TrackID: id } });
+    if (r.status === 404) { out.push({ trackingNumber: p.trackingNumber, status: 'unknown', events: [] }); continue; }
+    if (!r.ok) throw glsError(r, 'GLS-Sendungsstatus');
+    const u = r.json?.UnitDetail || {};
+    const events = (u.History || []).map(h => ({ time: h.Date, code: h.StatusCode, status: mapGlsStatus(h.StatusCode, h.Description), text: h.Description, location: h.Location || h.LocationCode }))
+      .sort((a, b) => String(a.time).localeCompare(String(b.time)));
+    const last = events.at(-1);
+    const status = last ? last.status : 'pre-transit';
+    let pod = null;
+    if (status === 'delivered') {
+      const d = await carrierFetch(ctx, 'pod', { method: 'POST', url: `${base}/tracking/parcelpod`, headers: headers(ctx.account), json: { TrackID: id } }).catch(() => null);
+      const img = d?.ok ? d.json?.PODItem?.ImageData : null;
+      if (img) { const buf = Buffer.from(img, 'base64'); pod = { format: buf.subarray(0, 4).toString('latin1') === '%PDF' ? 'PDF' : 'PNG', data: buf }; }
+    }
+    out.push({ trackingNumber: p.trackingNumber, status, events, deliveredAt: status === 'delivered' ? last.time : null, recipient: u.Signature || u.DeliveredTo || u.ConsigneeName || null, pod });
+  }
+  return out;
+}
+
 export default {
   id: 'gls',
   name: 'GLS',
@@ -298,5 +336,5 @@ export default {
   productAllowed: () => true,
   defaultProduct: () => 'PARCEL',
   trackingUrl: (n) => `https://gls-group.com/DE/de/paketverfolgung?match=${encodeURIComponent(n)}`,
-  validate, createShipment, cancelShipment, reprint, closeDay, testConnection, buildRequest,
+  validate, createShipment, cancelShipment, reprint, closeDay, testConnection, buildRequest, track,
 };
