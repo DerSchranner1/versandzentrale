@@ -13,14 +13,18 @@
 //   sumatra:HP LaserJet                 PDF unter Windows über SumatraPDF (Pfad in "sumatraPath")
 //   cmd:lp -d etiketten -o raw {file}   beliebiger Befehl, {file} = Druckdatei, {copies} = Anzahl
 //   file:C:\Druck\Ausgang               Datei in ein Verzeichnis schreiben
+//
+// Waage: Ist am Packplatz „Waage über Druckagent“ eingestellt, liest der Agent den COM-Port
+// (Windows: COM3 über PowerShell/.NET, Linux/macOS: /dev/ttyUSB0 über stty) und schickt den Text an den Server.
 import fs from 'node:fs';
+import tty from 'node:tty';
 import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
 import { exec, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
 const cfgPath = args.includes('--config') ? args[args.indexOf('--config') + 1] : path.join(HERE, 'agent-config.json');
@@ -123,6 +127,47 @@ async function print(job) {
   }
 }
 
+// --- Waage am COM-Port --------------------------------------------------------------
+const decodeCmd = (c) => String(c || '').replace(/\\r/g, '\r').replace(/\\n/g, '\n').replace(/\\x([0-9a-f]{2})/gi, (_, x) => String.fromCharCode(parseInt(x, 16)));
+
+function readSerialWindows(r) {
+  const script = path.join(HERE, 'windows', 'scale-read.ps1');
+  const parity = { none: 'None', even: 'Even', odd: 'Odd', mark: 'Mark', space: 'Space' }[r.parity] || 'None';
+  const argv = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Port', r.port, '-Baud', String(r.baudRate), '-DataBits', String(r.dataBits),
+    '-Parity', parity, '-StopBits', Number(r.stopBits) === 2 ? 'Two' : 'One', '-TimeoutMs', String(r.timeoutMs),
+    '-CommandB64', Buffer.from(decodeCmd(r.command), 'latin1').toString('base64'), '-PatternB64', Buffer.from(r.pattern || '', 'utf8').toString('base64')];
+  return new Promise((resolve, reject) => execFile('powershell.exe', argv, { timeout: r.timeoutMs + 5000, windowsHide: true, encoding: 'latin1' },
+    (e, out, err) => e ? reject(new Error((err || e.message).trim().slice(0, 300))) : resolve(out)));
+}
+
+function readSerialUnix(r) {
+  const flag = process.platform === 'darwin' ? '-f' : '-F';
+  const parity = r.parity === 'even' ? 'parenb -parodd' : r.parity === 'odd' ? 'parenb parodd' : '-parenb';
+  const sttyCmd = `stty ${flag} ${JSON.stringify(r.port)} ${Number(r.baudRate)} cs${Number(r.dataBits) === 7 ? 7 : 8} ${parity} ${Number(r.stopBits) === 2 ? 'cstopb' : '-cstopb'} raw -echo clocal`;
+  return run(sttyCmd).then(() => new Promise((resolve, reject) => {
+    const fd = fs.openSync(r.port, fs.constants.O_RDWR | fs.constants.O_NOCTTY | (fs.constants.O_NONBLOCK || 0));
+    let buf = '', finished = false;
+    const re = new RegExp(r.pattern || '([0-9]+[.,][0-9]+)\\s*kg', 'i');
+    const stream = new tty.ReadStream(fd);
+    const end = (err) => { if (finished) return; finished = true; clearTimeout(timer); stream.destroy(); err ? reject(err) : resolve(buf); };
+    const timer = setTimeout(() => end(), r.timeoutMs);
+    stream.on('data', (d) => { buf += Buffer.from(d).toString('latin1'); if (re.test(buf)) end(); });
+    stream.on('error', end);
+    if (r.command) fs.write(fd, Buffer.from(decodeCmd(r.command), 'latin1'), (e) => { if (e) end(e); });
+  }));
+}
+
+async function handleScale(r) {
+  try {
+    const raw = process.platform === 'win32' ? await readSerialWindows(r) : await readSerialUnix(r);
+    await api('POST', `/agent/scale/${r.id}`, { ok: true, raw });
+    log(`Waage ${r.port}: ${raw.trim().slice(-40) || '(keine Daten)'}`);
+  } catch (e) {
+    log(`FEHLER Waage ${r.port}: ${e.message}`);
+    await api('POST', `/agent/scale/${r.id}`, { ok: false, error: e.message }).catch(() => {});
+  }
+}
+
 async function main() {
   const hello = await api('POST', '/agent/hello', { hostname: os.hostname(), version: VERSION });
   log(`Verbunden mit ${SERVER}. Drucker dieses Agenten:`);
@@ -131,8 +176,9 @@ async function main() {
   let backoff = 1000;
   for (;;) {
     try {
-      const { jobs } = await api('GET', `/agent/jobs?wait=${cfg.pollWait || 25}`);
+      const { jobs, scaleRequests = [] } = await api('GET', `/agent/jobs?wait=${cfg.pollWait || 25}`);
       backoff = 1000;
+      for (const r of scaleRequests) handleScale(r); // parallel zu Druckaufträgen
       for (const job of jobs) {
         try {
           await print(job);

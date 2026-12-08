@@ -41,7 +41,7 @@ export class Router {
   }
 }
 
-export async function readBody(req, limit = 20 * 1024 * 1024) {
+export async function readBody(req, limit = 64 * 1024 * 1024) {
   const chunks = [];
   let size = 0;
   for await (const c of req) {

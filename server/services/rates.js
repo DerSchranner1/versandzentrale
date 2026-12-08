@@ -55,7 +55,7 @@ export function quote({ clientId, consignee, parcels, services = {}, onlyCarrier
     if (onlyCarrier && acc.carrier !== onlyCarrier) continue;
     const carrier = getCarrier(acc.carrier);
     for (const prod of carrier.products) {
-      if (!carrier.productAllowed(prod.code, country)) continue;
+      if (!carrier.productAllowed(prod.code, country, acc)) continue;
       if (parcels.some(p => Number(p.weight) > prod.maxWeight)) continue;
       if (consignee?.type && consignee.type !== 'address' && !carrier.consigneeTypes.includes(consignee.type)) continue;
       // nur Produkte, die alle gewünschten Services können

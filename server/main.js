@@ -81,7 +81,7 @@ export function createApp() {
       if (url.pathname.startsWith('/shared/') && serveStatic(res, SHARED, url.pathname.slice(8))) return;
       if (url.pathname.startsWith('/downloads/')) {
         const f = url.pathname.slice(11);
-        if (['print-agent.js', 'windows/raw-print.ps1', 'agent-config.example.json'].includes(f) && serveStatic(res, AGENT, f)) return;
+        if (['print-agent.js', 'windows/raw-print.ps1', 'windows/scale-read.ps1', 'agent-config.example.json'].includes(f) && serveStatic(res, AGENT, f)) return;
         throw new HttpError(404, 'Nicht gefunden');
       }
       if (url.pathname === '/health') return sendJson(res, 200, { ok: true, uptime: Math.round(process.uptime()) });

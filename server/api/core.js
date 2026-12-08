@@ -8,6 +8,7 @@ import { listClients, listAccounts, getStation } from '../services/masterdata.js
 import * as ship from '../services/shipments.js';
 import { quote } from '../services/rates.js';
 import { completeClientJob, retryJob, agentJobsResolved, agentResult } from '../services/printing.js';
+import { readScale, agentScaleRequests, agentScaleResult, onAgentWork } from '../services/scale.js';
 import * as imp from '../services/importer.js';
 import * as dc from '../services/dayclose.js';
 import * as loads from '../services/loading.js';
@@ -90,6 +91,13 @@ export function registerCore(r) {
   r.get('/api/v1/shipments', { role: 'leser' }, ({ user, query }) => ship.searchShipments(query, user));
   r.get('/api/v1/shipments/:id', { role: 'leser' }, ({ user, params }) => { assertShipmentAccess(user, +params.id); return ship.shipmentDetail(+params.id); });
   r.post('/api/v1/shipments/:id/cancel', { role: 'versand' }, ({ user, params }) => { assertShipmentAccess(user, +params.id); return ship.cancelShipment(+params.id, user); });
+  // Notbetrieb: gepufferte Sendung sofort erneut übertragen
+  r.post('/api/v1/shipments/:id/retry', { role: 'versand' }, async ({ user, params }) => {
+    assertShipmentAccess(user, +params.id);
+    const [res] = await ship.processQueue({ force: true, id: +params.id });
+    if (!res) throw new HttpError(409, 'Sendung wartet nicht (mehr) auf Übertragung');
+    return { ...res, shipment: ship.shipmentDetail(+params.id) };
+  });
   r.post('/api/v1/shipments/:id/reprint', { role: 'versand' }, async ({ user, params, body }) => {
     assertShipmentAccess(user, +params.id);
     return { print: await ship.reprintShipment(+params.id, body, user) };
@@ -241,11 +249,17 @@ export function registerCore(r) {
     const until = Date.now() + wait;
     q.run("UPDATE print_agents SET last_seen = datetime('now') WHERE id = ?", user.id);
     for (;;) {
+      const scaleRequests = agentScaleRequests(user.id);
       const jobs = await agentJobsResolved(user.id, 10);
-      if (jobs.length || Date.now() >= until) return { jobs };
-      await new Promise(res => setTimeout(res, 500));
+      if (jobs.length || scaleRequests.length || Date.now() >= until) return { jobs, scaleRequests };
+      // Waagen-Anfragen wecken den Long-Poll sofort, Druckaufträge spätestens nach 0,5 s
+      await new Promise(res => { const off = onAgentWork(user.id, () => { off(); res(); }); setTimeout(() => { off(); res(); }, 500); });
     }
   });
+  r.post('/api/v1/agent/scale/:id', { role: 'agent' }, ({ user, params, body }) => ({ ok: agentScaleResult(user.id, params.id, body || {}) }));
+
+  // --- Waage (Netzwerkwaage oder über den Druckagenten) --------------------------
+  r.post('/api/v1/scale/read', { role: 'versand' }, async ({ user, body }) => readScale(Number(body.stationId) || user.stationId));
   r.post('/api/v1/agent/jobs/:id/result', { role: 'agent' }, ({ user, params, body }) => { agentResult(user.id, +params.id, body.ok !== false, body.error); return { ok: true }; });
 
   // --- Frachtführer-Infos (z. B. für ERP) ---------------------------------------

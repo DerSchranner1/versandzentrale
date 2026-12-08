@@ -297,6 +297,94 @@ const MIGRATIONS = [
   );
   CREATE INDEX idx_audit_log_ts ON audit_log(ts);
   `,
+  // 2: Notbetrieb (gepufferte Sendungen), Nummernkreise, DPD-Routendatenbank, Datenübertragungen
+  `
+  CREATE TABLE shipments_new (
+    id INTEGER PRIMARY KEY,
+    client_id INTEGER NOT NULL REFERENCES clients(id),
+    carrier_account_id INTEGER REFERENCES carrier_accounts(id) ON DELETE SET NULL,
+    carrier TEXT NOT NULL,
+    product TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('created','queued','cancelled','closed','error')),
+    reference TEXT, reference2 TEXT,
+    ship_date TEXT NOT NULL,
+    consignee TEXT NOT NULL,
+    shipper TEXT NOT NULL,
+    cover_address TEXT,
+    services TEXT NOT NULL DEFAULT '{}',
+    customs TEXT,
+    dangerous_goods TEXT,
+    parcel_count INTEGER NOT NULL DEFAULT 1,
+    total_weight REAL NOT NULL DEFAULT 0,
+    name1 TEXT, postal_code TEXT, city TEXT, country TEXT,
+    cost REAL, currency TEXT DEFAULT 'EUR',
+    tracking_numbers TEXT,
+    return_tracking_number TEXT,
+    carrier_data TEXT,
+    label_format TEXT,
+    error TEXT,
+    order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL,
+    day_close_id INTEGER REFERENCES day_closes(id) ON DELETE SET NULL,
+    station_id INTEGER, created_by TEXT,
+    source TEXT NOT NULL DEFAULT 'dialog',
+    notified_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    cancelled_at TEXT, closed_at TEXT,
+    pending TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt TEXT,
+    connection TEXT NOT NULL DEFAULT 'online'
+  );
+  INSERT INTO shipments_new (id, client_id, carrier_account_id, carrier, product, mode, status, reference, reference2, ship_date, consignee, shipper, cover_address, services, customs, dangerous_goods, parcel_count, total_weight, name1, postal_code, city, country, cost, currency, tracking_numbers, return_tracking_number, carrier_data, label_format, error, order_id, day_close_id, station_id, created_by, source, notified_at, created_at, cancelled_at, closed_at)
+    SELECT id, client_id, carrier_account_id, carrier, product, mode, status, reference, reference2, ship_date, consignee, shipper, cover_address, services, customs, dangerous_goods, parcel_count, total_weight, name1, postal_code, city, country, cost, currency, tracking_numbers, return_tracking_number, carrier_data, label_format, error, order_id, day_close_id, station_id, created_by, source, notified_at, created_at, cancelled_at, closed_at FROM shipments;
+  DROP TABLE shipments;
+  ALTER TABLE shipments_new RENAME TO shipments;
+  CREATE INDEX idx_shipments_created ON shipments(created_at);
+  CREATE INDEX idx_shipments_status ON shipments(status, carrier_account_id);
+  CREATE INDEX idx_shipments_ref ON shipments(reference);
+  CREATE INDEX idx_shipments_tracking ON shipments(tracking_numbers);
+
+  CREATE TABLE number_ranges (
+    id INTEGER PRIMARY KEY,
+    carrier_account_id INTEGER NOT NULL REFERENCES carrier_accounts(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    prefix TEXT NOT NULL DEFAULT '',
+    range_start INTEGER NOT NULL,
+    range_end INTEGER NOT NULL,
+    next_value INTEGER NOT NULL,
+    digits INTEGER NOT NULL,
+    warn_remaining INTEGER NOT NULL DEFAULT 1000,
+    active INTEGER NOT NULL DEFAULT 1,
+    warned_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE dpd_routes (
+    id INTEGER PRIMARY KEY,
+    country TEXT NOT NULL, begin_pc TEXT, end_pc TEXT, services TEXT, places TEXT, sending_date TEXT,
+    o_sort TEXT, d_depot TEXT, grouping_priority TEXT, d_sort TEXT, barcode_id INTEGER
+  );
+  CREATE INDEX idx_dpd_routes_country ON dpd_routes(country);
+  CREATE TABLE dpd_services (code TEXT PRIMARY KEY, text TEXT, mark TEXT, elements TEXT);
+  CREATE TABLE dpd_countries (num TEXT PRIMARY KEY, a2 TEXT, a3 TEXT, languages TEXT, no_postcode INTEGER);
+  CREATE TABLE dpd_depots (depot TEXT PRIMARY KEY, iata TEXT, groups TEXT, name1 TEXT, name2 TEXT, address1 TEXT, address2 TEXT, postcode TEXT, city TEXT, country TEXT, phone TEXT, fax TEXT, mail TEXT, web TEXT);
+
+  CREATE TABLE transfers (
+    id INTEGER PRIMARY KEY,
+    carrier_account_id INTEGER REFERENCES carrier_accounts(id) ON DELETE SET NULL,
+    day_close_id INTEGER REFERENCES day_closes(id) ON DELETE SET NULL,
+    carrier TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    content BLOB NOT NULL,
+    semaphore INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL CHECK (status IN ('pending','sent','error')),
+    message TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    sent_at TEXT
+  );
+  `,
 ];
 
 function norm(v) {
@@ -332,14 +420,20 @@ export function close() { cache.clear(); db?.close(); db = null; }
 
 function migrate() {
   const current = db.prepare('PRAGMA user_version').get().user_version;
+  if (current >= MIGRATIONS.length) return;
+  // Tabellen-Umbauten brauchen ausgeschaltete Fremdschlüssel (außerhalb der Transaktion)
+  db.exec('PRAGMA foreign_keys = OFF');
   for (let v = current; v < MIGRATIONS.length; v++) {
     db.exec('BEGIN');
     try {
       db.exec(MIGRATIONS[v]);
       db.exec(`PRAGMA user_version = ${v + 1}`);
       db.exec('COMMIT');
-    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    } catch (e) { db.exec('ROLLBACK'); db.exec('PRAGMA foreign_keys = ON'); throw e; }
   }
+  db.exec('PRAGMA foreign_keys = ON');
+  const bad = db.prepare('PRAGMA foreign_key_check').all();
+  if (bad.length) throw new Error(`Fremdschlüssel nach Migration verletzt: ${JSON.stringify(bad.slice(0, 3))}`);
 }
 
 export const q = {

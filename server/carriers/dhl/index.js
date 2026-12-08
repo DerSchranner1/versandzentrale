@@ -4,6 +4,9 @@ import { carrierFetch, CarrierError } from '../http.js';
 import { toIso3, needsCustoms, EU } from '../../../shared/countries.js';
 import { cut } from '../../../shared/address.js';
 import { config } from '../../config.js';
+import { offlineNotReady, offlineStatus } from './offline.js';
+
+const isOffline = (account) => account?.config?.connection === 'offline';
 
 const URLS = {
   production: { api: 'https://api-eu.dhl.com/parcel/de/shipping/v2', auth: 'https://api-eu.dhl.com/parcel/de/account/auth/ropc/v1/token' },
@@ -68,6 +71,7 @@ export const PRINT_FORMATS = [
 ];
 
 export const ACCOUNT_FIELDS = [
+  { key: 'connection', label: 'Anbindung', type: 'select', options: [['online', 'Online – Parcel DE Shipping API'], ['offline', 'Offline – eigene Etiketten + EDI (in Vorbereitung)']], default: 'online' },
   { key: 'apiKey', label: 'API-Key (developer.dhl.com, „Client ID“)', type: 'password', secret: true, required: ['sandbox', 'production'] },
   { key: 'apiSecret', label: 'API-Secret (für OAuth)', type: 'password', secret: true },
   { key: 'authMode', label: 'Anmeldung', type: 'select', options: [['oauth', 'OAuth 2.0 (empfohlen)'], ['basic', 'Basic Auth + API-Key']], default: 'oauth' },
@@ -347,6 +351,7 @@ function queryFor(ctx, labelSpec, extra = {}) {
 // Operationen
 // ---------------------------------------------------------------------------
 export async function createShipment(ctx, s, { labelSpec, validateOnly = false } = {}) {
+  if (isOffline(ctx.account)) throw offlineNotReady();
   const body = buildRequest(s, ctx.account);
   const k = cfg(ctx.account);
   const qp = queryFor(ctx, labelSpec, { validate: String(validateOnly), mustEncode: String(!!(k.mustEncode && k.mustEncode !== 'false')) });
@@ -446,6 +451,7 @@ export async function closeDay(ctx, shipments, { date }) {
 }
 
 export async function testConnection(ctx) {
+  if (isOffline(ctx.account)) return offlineStatus(ctx.account.id);
   const headers = await authHeaders(ctx);
   const r = await carrierFetch(ctx, 'testConnection', { method: 'GET', url: `${urls(ctx.account).api}/`, headers });
   if (!r.ok) throw new CarrierError(`DHL antwortet mit ${r.status}: ${r.text?.slice(0, 200)}`);
@@ -468,5 +474,7 @@ export default {
   productAllowed: (code, country) => { const p = PRODUCTS.find(x => x.code === code); return !!p && productAllowed(p, country); },
   defaultProduct: (country) => country === 'DE' ? 'V01PAK' : 'V53WPAK',
   trackingUrl: (n) => `https://www.dhl.de/de/privatkunden/dhl-sendungsverfolgung.html?piececode=${encodeURIComponent(n)}`,
+  /** Offline-Konten laufen nie über den Simulator, damit der fehlende Offline-Teil sichtbar bleibt */
+  localLabels: (account) => isOffline(account),
   validate, createShipment, cancelShipment, reprint, closeDay, testConnection, buildRequest,
 };

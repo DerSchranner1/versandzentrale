@@ -1,0 +1,144 @@
+// DPD-Routendatenbank (GeoRouting): Import und Routenermittlung nach „DPD Routing Database“ (Tabellen ROUTES, SERVICE, COUNTRY, DEPOTS)
+import path from 'node:path';
+import { q, tx, getSetting, setSetting } from '../../db.js';
+import { unzip } from '../../zip.js';
+import { CarrierError } from '../http.js';
+
+const COLUMNS = {
+  ROUTES: ['DestinationCountry', 'BeginPostCode', 'EndPostCode', 'ServiceCodes', 'RoutingPlaces', 'SendingDate', 'O-Sort', 'D-Depot', 'GroupingPriority', 'D-Sort', 'BarcodeID'],
+  SERVICE: ['ServiceCode', 'ServiceText', 'ServiceMark', 'ServiceElements'],
+  COUNTRY: ['ISO-NumCountryCode', 'ISO-Alpha2CountryCode', 'ISO-Alpha3CountryCode', 'DestinationLanguages', 'FlagPostCodeNo', 'PostCodePattern'],
+  DEPOTS: ['GeoPostDepotNumber', 'IATALikeCode', 'GroupID', 'Name1', 'Name2', 'Address1', 'Address2', 'PostCode', 'CityName', 'ISO-Alpha2CountryCode', 'Phone', 'Fax', 'Mail', 'WEB'],
+};
+
+/** Datei der Routendatenbank parsen: Kopfzeilen "#Parameter:Wert", Datenzeilen mit "|" getrennt */
+export function parseTable(text) {
+  const meta = {};
+  const rows = [];
+  for (const raw of String(text).split(/\r?\n/)) {
+    const line = raw.replace(/\uFEFF/g, '');
+    if (!line.trim()) continue;
+    if (line.startsWith('#')) {
+      const m = /^#\s*([A-Za-z-]+)\s*:\s*(.*)$/.exec(line);
+      if (m) meta[m[1].toLowerCase()] = m[2].trim();
+      continue;
+    }
+    const parts = line.split('|');
+    if (parts.length > 1 && parts[parts.length - 1].trim() === '') parts.pop();
+    rows.push(parts.map(x => x.trim()));
+  }
+  const fields = meta.fields ? meta.fields.split('|').map(s => s.trim()).filter(Boolean) : null;
+  return { meta, fields, rows };
+}
+
+function toObjects(table, name) {
+  const cols = table.fields?.length ? table.fields : COLUMNS[name];
+  return table.rows.map(r => Object.fromEntries(cols.map((c, i) => [c, r[i] ?? ''])));
+}
+
+/**
+ * Importiert die Routendatenbank. files: { DATEINAME: Buffer } oder eine ZIP-Datei (GeoRouteDB_R*.zip).
+ */
+export function importRouting(input) {
+  let files = input;
+  if (Buffer.isBuffer(input)) files = unzip(input);
+  const byName = {};
+  for (const [name, buf] of Object.entries(files)) {
+    const base = path.basename(name).toUpperCase().replace(/\.(TXT|CSV|DAT)$/, '');
+    if (COLUMNS[base]) byName[base] = buf.toString('latin1');
+  }
+  for (const req of ['ROUTES', 'SERVICE', 'COUNTRY', 'DEPOTS']) if (!byName[req]) throw new CarrierError(`Routendatenbank unvollständig: Datei ${req} fehlt`);
+  const t = Object.fromEntries(Object.entries(byName).map(([k, v]) => [k, parseTable(v)]));
+  const routes = toObjects(t.ROUTES, 'ROUTES');
+  tx(() => {
+    q.exec('DELETE FROM dpd_routes; DELETE FROM dpd_services; DELETE FROM dpd_countries; DELETE FROM dpd_depots;');
+    for (const r of routes) {
+      q.run(`INSERT INTO dpd_routes (country, begin_pc, end_pc, services, places, sending_date, o_sort, d_depot, grouping_priority, d_sort, barcode_id)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?)`, r.DestinationCountry.toUpperCase(), norm(r.BeginPostCode), norm(r.EndPostCode), r.ServiceCodes, r.RoutingPlaces, r.SendingDate,
+      r['O-Sort'], r['D-Depot'], r.GroupingPriority, r['D-Sort'], Number(r.BarcodeID) || 37);
+    }
+    for (const s of toObjects(t.SERVICE, 'SERVICE')) q.run('INSERT OR REPLACE INTO dpd_services (code, text, mark, elements) VALUES (?,?,?,?)', s.ServiceCode, s.ServiceText, s.ServiceMark, s.ServiceElements);
+    for (const c of toObjects(t.COUNTRY, 'COUNTRY')) q.run('INSERT OR REPLACE INTO dpd_countries (num, a2, a3, languages, no_postcode) VALUES (?,?,?,?,?)', c['ISO-NumCountryCode'], c['ISO-Alpha2CountryCode'].toUpperCase(), c['ISO-Alpha3CountryCode'], c.DestinationLanguages, c.FlagPostCodeNo === '1' ? 1 : 0);
+    for (const d of toObjects(t.DEPOTS, 'DEPOTS')) q.run('INSERT OR REPLACE INTO dpd_depots (depot, iata, groups, name1, name2, address1, address2, postcode, city, country, phone, fax, mail, web) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      d.GeoPostDepotNumber, d.IATALikeCode, d.GroupID, d.Name1, d.Name2, d.Address1, d.Address2, d.PostCode, d.CityName, d['ISO-Alpha2CountryCode'], d.Phone, d.Fax, d.Mail, d.WEB);
+  });
+  const info = { version: t.ROUTES.meta.version || '', expiration: t.ROUTES.meta.expiration || '', importedAt: new Date().toISOString(), routes: routes.length, services: t.SERVICE.rows.length, countries: t.COUNTRY.rows.length, depots: t.DEPOTS.rows.length };
+  setSetting('dpd_routing', info);
+  return info;
+}
+
+export function routingInfo() {
+  const info = getSetting('dpd_routing', null);
+  if (!info) return null;
+  const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  return { ...info, expired: info.expiration && info.expiration < today };
+}
+
+const norm = (pc) => String(pc || '').toUpperCase().replace(/[\s-]/g, '');
+
+function inRange(pc, begin, end) {
+  if (!begin && !end) return true;
+  if (!end) return pc === begin;
+  if (/^\d+$/.test(pc) && /^\d+$/.test(begin) && /^\d+$/.test(end) && begin.length === end.length) {
+    if (pc.length !== begin.length) return false;
+    return Number(pc) >= Number(begin) && Number(pc) <= Number(end);
+  }
+  return pc >= begin && pc <= end;
+}
+
+function serviceMatch(list, code) {
+  for (const tok of String(list || '').split(',').map(s => s.trim()).filter(Boolean)) {
+    const m = /^S?(\d{3})(\d{3})?$/.exec(tok);
+    if (!m) continue;
+    if (!m[2] && m[1] === code) return true;
+    if (m[2] && code >= m[1] && code <= m[2]) return true;
+  }
+  return false;
+}
+
+function placeMatch(list, depot, country, groups) {
+  for (const tok of String(list || '').split(',').map(s => s.trim()).filter(Boolean)) {
+    if (tok[0] === 'D' && tok.length === 5 && tok.slice(1) === depot) return true;
+    if (tok[0] === 'D' && tok.length === 9 && depot >= tok.slice(1, 5) && depot <= tok.slice(5)) return true;
+    if (tok[0] === 'C' && tok.slice(1).toUpperCase() === country) return true;
+    if (tok[0] === 'G' && groups.includes(tok.slice(1))) return true;
+  }
+  return false;
+}
+
+/**
+ * Route ermitteln (Abschnitt 3.7/3.8 der Spezifikation).
+ * @returns {{ dDepot, oSort, dSort, groupingPriority, barcodeId, iata, lot, serviceText, serviceMark, countryNum, version }}
+ */
+export function route({ sendingDepot, serviceCode, country, postalCode }) {
+  const info = routingInfo();
+  if (!info) throw new CarrierError('DPD-Routendatenbank fehlt – unter Einstellungen → Frachtführer-Konten → „DPD-Routendatenbank“ importieren');
+  const cc = String(country || '').toUpperCase();
+  const cRow = q.get('SELECT * FROM dpd_countries WHERE a2 = ?', cc);
+  if (!cRow) throw new CarrierError(`DPD: Zielland ${cc} nicht in der Routendatenbank`);
+  const dep = q.get('SELECT * FROM dpd_depots WHERE depot = ?', String(sendingDepot));
+  if (!dep) throw new CarrierError(`DPD: Versanddepot ${sendingDepot} nicht in der Routendatenbank`);
+  const svc = q.get('SELECT * FROM dpd_services WHERE code = ?', String(serviceCode));
+  if (!svc) throw new CarrierError(`DPD: Servicecode ${serviceCode} unbekannt`);
+  const pc = norm(postalCode);
+  if (!pc && !cRow.no_postcode) throw new CarrierError('DPD: Postleitzahl fehlt');
+  let rows = q.all('SELECT * FROM dpd_routes WHERE country = ?', cc).filter(r => !pc || inRange(pc, r.begin_pc, r.end_pc));
+  if (!rows.length) throw new CarrierError(`DPD: keine Route für ${cc}-${postalCode}`);
+  const bySvc = rows.filter(r => r.services && serviceMatch(r.services, String(serviceCode)));
+  rows = bySvc.length ? bySvc : rows.filter(r => !r.services);
+  const groups = String(dep.groups || '').split(',').map(s => s.trim()).filter(Boolean);
+  const byPlace = rows.filter(r => r.places && placeMatch(r.places, dep.depot, (dep.country || '').toUpperCase(), groups));
+  rows = byPlace.length ? byPlace : rows.filter(r => !r.places);
+  if (!rows.length) throw new CarrierError(`DPD: keine Route vom Depot ${sendingDepot} nach ${cc}-${postalCode}`);
+  const noDate = rows.filter(r => !r.sending_date);
+  if (noDate.length) rows = noDate;
+  const r = rows[0];
+  const dDep = q.get('SELECT * FROM dpd_depots WHERE depot = ?', r.d_depot);
+  return {
+    dDepot: r.d_depot, oSort: r.o_sort, dSort: r.d_sort, groupingPriority: r.grouping_priority, barcodeId: r.barcode_id || 37,
+    iata: dDep?.iata || '', lot: `${dDep?.iata || ''}${r.grouping_priority || ''}`,
+    serviceText: svc.text, serviceMark: svc.mark, countryNum: cRow.num, countryA2: cc,
+    version: info.version, ambiguous: rows.length > 1,
+    sendingDepotInfo: dep,
+  };
+}

@@ -262,7 +262,7 @@ export function render(root) {
         h('div.row',
           h('button.btn.sm', { type: 'button', onclick: () => addParcel() }, '+ Packstück'),
           h('button.btn.sm', { type: 'button', onclick: () => addParcel(true) }, '+ gleiches Packstück'),
-          scaleSupported() ? h('button.btn.sm', { type: 'button', onclick: () => weigh() }, '⚖ Waage', h('span.kbd', 'F6')) : null),
+          scaleMode() !== 'none' ? h('button.btn.sm', { type: 'button', onclick: () => weigh() }, '⚖ Waage', h('span.kbd', 'F6')) : null),
         h('div.row', draft.expectedWeight ? h('span.small.muted', `Soll ${kg(parseNum(draft.expectedWeight))}`) : null, h('span.muted', 'Gesamt'), tw)));
   }
   function addParcel(same = false) {
@@ -271,9 +271,19 @@ export function render(root) {
     renderParcels(); onChange();
     $(`[data-path="parcels.${draft.parcels.length - 1}.weight"]`, root)?.focus();
   }
+  /** Waagen-Anschluss des Packplatzes: browser (Web Serial), agent (COM am Druckagenten), tcp (Netzwerk) oder none */
+  function scaleMode() {
+    const m = station()?.settings?.scale?.mode;
+    if (m) return m;
+    return state.meta.settings.scale?.enabled && scaleSupported() ? 'browser' : 'none';
+  }
   async function weigh() {
+    const mode = scaleMode();
+    if (mode === 'none') { toast('Am Packplatz ist keine Waage eingestellt (Admin → Packplätze)'); return; }
     try {
-      const w = await readWeight(state.meta.settings.scale || {});
+      const w = mode === 'browser'
+        ? await readWeight({ ...(state.meta.settings.scale || {}), ...(station()?.settings?.scale || {}) })
+        : (await post('/scale/read', { stationId: state.stationId })).weight;
       const idx = Math.max(0, draft.parcels.findIndex(p => !parseNum(p.weight)));
       draft.parcels[idx].weight = String(w).replace('.', ',');
       renderParcels(); onChange();
@@ -435,7 +445,8 @@ export function render(root) {
         const c = draft.consignee;
         post('/addresses', { name1: c.name1, name2: c.name2, name3: c.name3, street: c.street, house_no: c.houseNo, address_extra: c.addressExtra, postal_code: c.postalCode, city: c.city, state: c.state, country: c.country, contact: c.contact, phone: c.phone, email: c.email, customer_no: c.customerNo, client_id: state.clientId }).catch(() => {});
       }
-      toast(`Sendung erstellt: ${last.trackingNumbers.join(', ')}`, 'ok');
+      if (r.queued) toast(`${last.carrierName} nicht erreichbar – Sendung gepuffert, Etikett druckt automatisch`, 'warn', 8000);
+      else toast(`Sendung erstellt: ${last.trackingNumbers.join(', ')}`, 'ok');
       renderResult(r.warnings);
       await handlePrintResults(r.print);
       reset();
@@ -453,7 +464,7 @@ export function render(root) {
     const preview = h('div.preview', h('span.muted', 'Vorschau wird geladen …'));
     const labels = last.documents.filter(d => d.kind === 'label' || d.kind === 'return_label');
     clear(resultBox, h('div.panel.result',
-      h('div.panel-h', h('h2', 'Erstellt'), carTag(last.carrier, last.carrierName), modeTag(last.mode),
+      h('div.panel-h', h('h2', last.status === 'queued' ? 'Gepuffert (Notbetrieb)' : 'Erstellt'), carTag(last.carrier, last.carrierName), modeTag(last.mode),
         h('div.actions', h('a.btn.sm', { href: `#/sendungen/${last.id}` }, 'Details'))),
       h('div.panel-b.stack',
         h('div', last.trackingNumbers.map(t => h('div.row', h('span.tn', t), h('button.btn.ghost.sm', { onclick: () => copy(t), title: 'Kopieren' }, '⧉'), last.parcels.find(p => p.trackingNumber === t)?.trackingUrl ? h('a.small', { href: last.parcels.find(p => p.trackingNumber === t).trackingUrl, target: '_blank', rel: 'noopener' }, 'Verfolgen') : null))),

@@ -44,6 +44,10 @@ export async function render(root) {
       h('div.row.wrap', statusTag(c.status), h('span', `${c.shipment_count} Sendungen · ${c.parcel_count} Packstücke · ${kg(c.total_weight)}`), h('span.muted', dt(c.created_at))),
       c.message ? h('div.msg.info', c.message) : null,
       h('div.row.wrap', c.documents.map(d => h('a.btn.sm', { href: `/api/v1/documents/${d.id}/content`, target: '_blank' }, DOCNAME[d.kind] || d.kind, ` (${d.format})`))),
+      c.transfers?.length ? h('div.stack', h('h3', 'Datenübertragung an den Frachtführer'), c.transfers.map(t => h('div.row.wrap',
+        statusTag(t.status === 'sent' ? 'ok' : t.status === 'pending' ? 'queued' : 'error'), h('span.mono.small', t.filename), h('span.small.muted', t.message || (t.sent_at ? `gesendet ${dt(t.sent_at)}` : '')),
+        can('admin') ? h('a.btn.sm', { href: `/api/v1/admin/transfers/${t.id}/content` }, 'Datei') : null,
+        can('admin') && t.status !== 'sent' ? h('button.btn.sm', { onclick: async () => { const r = await post(`/admin/transfers/${t.id}/send`); toast(r.ok ? 'Übertragen' : r.error, r.ok ? 'ok' : 'err', 6000); } }, 'Erneut senden') : null))) : null,
       h('table.list.compact', h('thead', h('tr', ['Nr.', 'Sendungsnummer', 'Referenz', 'Empfänger', 'Ort', 'Pak.', 'Gewicht'].map(t => h('th', t)))),
         h('tbody', c.shipments.map(s => h('tr', h('td', s.id), h('td.mono.small', (s.tracking_numbers || '').replaceAll(',', ', ')), h('td', s.reference || ''), h('td', s.name1), h('td', `${s.postal_code} ${s.city}`), h('td.num', s.parcel_count), h('td.num', kg(s.total_weight)))))),
     ), { wide: true });

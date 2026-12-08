@@ -16,6 +16,9 @@ import { getMailSettings, saveMailSettings, sendMail } from '../services/mail.js
 import { hasPdftoppm } from '../docs/zpl.js';
 import { audit } from '../log.js';
 import { str } from '../util.js';
+import { listRanges, saveRange } from '../services/numbers.js';
+import { importRouting, routingInfo } from '../carriers/dpd/routing.js';
+import { listTransfers, getTransfer, sendTransfer } from '../services/transfers.js';
 
 const A = { role: 'admin' };
 const DRIVERS = ['raw-tcp', 'command', 'browser', 'zebra-browser-print', 'agent', 'file'];
@@ -175,6 +178,26 @@ export function registerAdmin(r) {
     try { await sendMail({ to: body.to, subject: 'Testnachricht versandzentrale', text: 'Der E-Mail-Versand funktioniert.' }); return { ok: true, message: 'Testmail versendet' }; }
     catch (e) { return { ok: false, message: e.message }; }
   });
+
+  // --- Offline-Betrieb: Nummernkreise, DPD-Routendatenbank, Datenübertragungen ------
+  r.get('/api/v1/admin/number-ranges', A, ({ query }) => listRanges(query.accountId ? +query.accountId : null));
+  r.post('/api/v1/admin/number-ranges', A, ({ user, body }) => { const id = saveRange(body); audit(user, 'nummernkreis.anlegen', 'number_range', id, body); return { id }; });
+  r.put('/api/v1/admin/number-ranges/:id', A, ({ user, params, body }) => { saveRange(body, +params.id); audit(user, 'nummernkreis.aendern', 'number_range', params.id, body); return { ok: true }; });
+  r.delete('/api/v1/admin/number-ranges/:id', A, ({ user, params }) => { q.run('UPDATE number_ranges SET active = 0 WHERE id = ?', +params.id); audit(user, 'nummernkreis.deaktivieren', 'number_range', params.id); return { ok: true }; });
+  r.get('/api/v1/admin/dpd/routing', A, () => routingInfo() || { missing: true });
+  r.post('/api/v1/admin/dpd/routing', A, ({ user, body }) => {
+    // entweder eine ZIP-Datei (GeoRouteDB_R….zip) oder einzelne Dateien { ROUTES: base64, … }
+    let input;
+    if (body.zip) input = Buffer.from(String(body.zip), 'base64');
+    else if (body.files && typeof body.files === 'object') input = Object.fromEntries(Object.entries(body.files).map(([k, v]) => [k, Buffer.from(String(v), 'base64')]));
+    else throw badRequest('Datei fehlt');
+    const info = importRouting(input);
+    audit(user, 'dpd.routendatenbank', 'settings', null, info);
+    return info;
+  });
+  r.get('/api/v1/admin/transfers', A, ({ query }) => listTransfers({ dayCloseId: query.dayCloseId ? +query.dayCloseId : null, accountId: query.accountId ? +query.accountId : null, limit: Math.min(500, +query.limit || 100) }));
+  r.get('/api/v1/admin/transfers/:id/content', A, ({ params, res }) => { const t = getTransfer(+params.id); sendBuffer(res, Buffer.from(t.content), 'text/plain; charset=ISO-8859-1', t.filename, false); });
+  r.post('/api/v1/admin/transfers/:id/send', A, async ({ user, params }) => { audit(user, 'edi.senden', 'transfer', params.id); return sendTransfer(+params.id); });
 
   // --- System -------------------------------------------------------------------
   r.get('/api/v1/admin/system', A, async () => {

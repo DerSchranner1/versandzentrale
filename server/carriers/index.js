@@ -1,10 +1,18 @@
 // Frachtführer-Registry. Neue Frachtführer: Ordner anlegen (siehe docs/FRACHTFUEHRER.md) und hier eintragen.
 import dhl from './dhl/index.js';
 import gls from './gls/index.js';
+import dpd from './dpd/index.js';
 import { sampleLabelPdf, sampleLabelZpl } from '../docs/sample-label.js';
 import { q, tx } from '../db.js';
 
-const CARRIERS = [dhl, gls];
+const CARRIERS = [dhl, gls, dpd];
+
+/** Einstellungen, die jedes Frachtführer-Konto hat */
+export const COMMON_ACCOUNT_FIELDS = [
+  { key: 'queueOnFailure', label: 'Notbetrieb: bei Ausfall der Schnittstelle Sendungen puffern und automatisch nachsenden', type: 'checkbox', default: false, group: 'Notbetrieb',
+    help: 'Bei Zeitüberschreitung/Serverfehler wird die Sendung als „wartet“ gespeichert; das Etikett druckt automatisch, sobald der Frachtführer wieder antwortet.' },
+];
+for (const c of CARRIERS) c.accountFields = [...c.accountFields, ...COMMON_ACCOUNT_FIELDS];
 const byId = new Map(CARRIERS.map(c => [c.id, c]));
 
 export function getCarrier(id) {
@@ -88,5 +96,10 @@ const simulator = {
 /** Führt eine Frachtführer-Operation aus (im Simulationsmodus über den Simulator) */
 export function impl(account) {
   const c = getCarrier(account.carrier);
-  return account.mode === 'simulation' ? simulator : c;
+  return account.mode === 'simulation' && !localLabels(account) ? simulator : c;
+}
+
+/** Frachtführer-Konto erzeugt Etiketten selbst (offline) – dann auch im Simulationsmodus echte Testetiketten */
+export function localLabels(account) {
+  return !!getCarrier(account.carrier).localLabels?.(account);
 }

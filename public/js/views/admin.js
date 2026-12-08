@@ -1,5 +1,5 @@
 // Administration: Mandanten, Frachtführer-Konten, Drucker, Packplätze, Benutzer, Frachtkosten, Schnittstellen, Einstellungen, System
-import { h, clear, toast, form, modal, confirmDlg, dt, carTag, modeTag, statusTag, nf, copy } from '../dom.js';
+import { h, clear, toast, form, modal, confirmDlg, dt, carTag, modeTag, statusTag, nf, kg, copy } from '../dom.js';
 import { get, post, put, del } from '../api.js';
 import { state, loadMeta } from '../state.js';
 import { countryList } from '/shared/countries.js';
@@ -7,7 +7,7 @@ import { handlePrintResults } from '../print-client.js';
 
 const SECTIONS = [
   ['mandanten', 'Mandanten'], ['konten', 'Frachtführer-Konten'], ['drucker', 'Drucker'], ['packplaetze', 'Packplätze'], ['benutzer', 'Benutzer'],
-  ['frachtkosten', 'Frachtkosten'], ['schnittstellen', 'Schnittstellen'], ['einstellungen', 'Einstellungen'], ['system', 'System'],
+  ['frachtkosten', 'Frachtkosten'], ['offline', 'Offline & EDI'], ['schnittstellen', 'Schnittstellen'], ['einstellungen', 'Einstellungen'], ['system', 'System'],
 ];
 const COUNTRY_OPTS = countryList().map(c => [c.code, `${c.code} – ${c.name}`]);
 const ADDR = (prefix, label) => [
@@ -30,7 +30,7 @@ export async function render(root, params) {
   clear(root, h('div.page',
     h('div.panel', h('div.tabs', SECTIONS.map(([k, l]) => h(`button${k === sec ? '.on' : ''}`, { onclick: () => { location.hash = `#/admin/${k}`; } }, l)))),
     content));
-  const fn = { mandanten: clients, konten: accounts, drucker: printers, packplaetze: stations, benutzer: users, frachtkosten: rates, schnittstellen: interfaces, einstellungen: settings, system }[sec];
+  const fn = { mandanten: clients, konten: accounts, drucker: printers, packplaetze: stations, benutzer: users, frachtkosten: rates, offline: offlineSection, schnittstellen: interfaces, einstellungen: settings, system }[sec];
   await fn(content);
 }
 
@@ -62,7 +62,8 @@ async function clients(box) {
 
 // --- Frachtführer-Konten ---------------------------------------------------------
 const CARRIER_HELP = {
-  dhl: h('div.msg.info', h('div', h('b', 'DHL Paket (Parcel DE Shipping API v2): '), 'Auf developer.dhl.com eine App anlegen und „Parcel DE Shipping (Post & Parcel Germany)“ freischalten – Client ID = API-Key, Client Secret = API-Secret. In der Testumgebung genügen API-Key und -Secret (Testbenutzer user-valid, EKP 3333333333). Für den Echtbetrieb GKP-Systembenutzer, EKP und ggf. Teilnahmen eintragen; DHL schaltet den Produktivzugang nach Prüfung frei.')),
+  dhl: h('div.msg.info', h('div', h('b', 'DHL Paket (Parcel DE Shipping API v2): '), 'Anbindung „Offline“ ist vorbereitet (Nummernkreis, Prüfziffern), wird aber erst mit dem DHL EDI-Pflichtenheft und der Labelfreigabe aktiv. Für Ausfälle „Notbetrieb“ aktivieren. ', 'Auf developer.dhl.com eine App anlegen und „Parcel DE Shipping (Post & Parcel Germany)“ freischalten – Client ID = API-Key, Client Secret = API-Secret. In der Testumgebung genügen API-Key und -Secret (Testbenutzer user-valid, EKP 3333333333). Für den Echtbetrieb GKP-Systembenutzer, EKP und ggf. Teilnahmen eintragen; DHL schaltet den Produktivzugang nach Prüfung frei.')),
+  dpd: h('div.msg.info', h('div', h('b', 'DPD: '), 'Online = DPD Web Services (DELIS-ID + Passwort von DPD, Testsystem über esolutions.dpd.com) – Etiketten kommen von DPD. Offline = eigene Etiketten nach DPD-Paketscheinspezifikation: Routendatenbank und Paketnummernkreis vom Depot unter „Offline & EDI“ einspielen, Daten gehen beim Tagesabschluss als MPSEXPDATA-Datei ans Depot. Vor dem Echtbetrieb verlangt DPD eine Etikettenzertifizierung (Testetiketten an DPD schicken).')),
   gls: h('div.msg.info', h('div', h('b', 'GLS ShipIT: '), 'Endpunkt-URL, ShipIT-Benutzer, Passwort und Contact-ID gibt es vom GLS-Ansprechpartner (für Test- und Produktivsystem getrennt). Etiketten kommen als ZPL (200/300 dpi) oder PDF/PNG.')),
 };
 
@@ -151,25 +152,56 @@ async function printers(box) {
 
 // --- Packplätze -----------------------------------------------------------------------
 async function stations(box) {
-  const [list, prs, cls] = await Promise.all([get('/admin/stations'), get('/admin/printers'), get('/admin/clients')]);
+  const [list, prs, cls, agents] = await Promise.all([get('/admin/stations'), get('/admin/printers'), get('/admin/clients'), get('/admin/agents')]);
   const pOpts = opt(prs.map(p => [p.id, `${p.name} (${p.language})`]), '– Browser-Druck –');
+  const SCALE_MODES = [['none', 'keine Waage'], ['browser', 'COM/USB am Arbeitsplatz – direkt im Browser (Chrome/Edge)'], ['agent', 'COM/USB am PC mit Druckagent'], ['tcp', 'Netzwerkwaage / Seriell-Ethernet-Wandler (TCP)']];
   const edit = (s) => {
+    const sc = s?.settings?.scale || {};
     const f = form([
       { key: 'name', label: 'Name', required: true }, { key: 'clientId', label: 'Standard-Mandant', type: 'select', options: opt(cls.map(c => [c.id, c.name]), '–') },
       { key: 'labelPrinterId', label: 'Etikettendrucker', type: 'select', options: pOpts }, { key: 'documentPrinterId', label: 'Dokumentendrucker (Zoll, Listen)', type: 'select', options: pOpts },
-      { key: 'active', label: 'aktiv', type: 'checkbox', default: true }], s ? { ...s, clientId: s.clientId || '', labelPrinterId: s.labelPrinterId || '', documentPrinterId: s.documentPrinterId || '' } : { active: true });
-    modal(s ? `Packplatz ${s.name}` : 'Neuer Packplatz', f.el, { buttons: [
-      ...(s ? [{ label: 'Löschen', cls: 'danger', onClick: async (cl) => { if (await confirmDlg(`Packplatz ${s.name} löschen?`, { danger: true, ok: 'Löschen' })) { await del(`/admin/stations/${s.id}`); cl(); await refresh(); stations(clear(box)); } } }] : []),
+      { key: 'active', label: 'aktiv', type: 'checkbox', default: true },
+      { type: 'section', label: 'Waage' },
+      { key: 'scale.mode', label: 'Anschluss', type: 'select', options: SCALE_MODES, span: 'sall' },
+      { key: 'scale.agentId', label: 'Druckagent', type: 'select', options: opt(agents.filter(a => a.active).map(a => [a.id, `${a.name}${a.hostname ? ` (${a.hostname})` : ''}`]), '–') },
+      { key: 'scale.port', label: 'Schnittstelle am Agenten', placeholder: 'COM3 bzw. /dev/ttyUSB0' },
+      { key: 'scale.host', label: 'IP-Adresse der Waage' }, { key: 'scale.tcpPort', label: 'TCP-Port', placeholder: '4001' },
+      { key: 'scale.baudRate', label: 'Baudrate', type: 'select', options: [['', 'wie Grundeinstellung'], ['2400', '2400'], ['4800', '4800'], ['9600', '9600'], ['19200', '19200'], ['38400', '38400']] },
+      { key: 'scale.dataBits', label: 'Datenbits', type: 'select', options: [['', 'wie Grundeinstellung'], ['8', '8'], ['7', '7']] },
+      { key: 'scale.parity', label: 'Parität', type: 'select', options: [['', 'wie Grundeinstellung'], ['none', 'keine'], ['even', 'gerade (even)'], ['odd', 'ungerade (odd)']] },
+      { key: 'scale.stopBits', label: 'Stoppbits', type: 'select', options: [['', 'wie Grundeinstellung'], ['1', '1'], ['2', '2']] },
+      { key: 'scale.command', label: 'Abfragebefehl (leer = wie Grundeinstellung)', placeholder: 'z. B. W\\r\\n, \\x05 oder S\\r\\n' },
+      { key: 'scale.pattern', label: 'Erkennung (leer = wie Grundeinstellung)' },
+    ], s ? { ...s, clientId: s.clientId || '', labelPrinterId: s.labelPrinterId || '', documentPrinterId: s.documentPrinterId || '', ...Object.fromEntries(Object.entries(sc).map(([k, v]) => [`scale.${k}`, String(v ?? '')])) } : { active: true, 'scale.mode': 'none' });
+    const show = () => {
+      const m = f.inputs['scale.mode'].input.value;
+      const vis = { 'scale.agentId': m === 'agent', 'scale.port': m === 'agent', 'scale.host': m === 'tcp', 'scale.tcpPort': m === 'tcp',
+        'scale.baudRate': m === 'agent' || m === 'browser', 'scale.dataBits': m === 'agent' || m === 'browser', 'scale.parity': m === 'agent' || m === 'browser', 'scale.stopBits': m === 'agent' || m === 'browser',
+        'scale.command': m !== 'none', 'scale.pattern': m !== 'none' };
+      for (const [k, v] of Object.entries(vis)) f.inputs[k].input.closest('label').classList.toggle('hidden', !v);
+    };
+    f.inputs['scale.mode'].input.addEventListener('change', show); show();
+    const result = h('div');
+    modal(s ? `Packplatz ${s.name}` : 'Neuer Packplatz', h('div.stack', f.el, result), { wide: true, buttons: [
+      ...(s ? [{ label: 'Waage testen', onClick: async () => {
+        clear(result, h('div.msg.info', 'Lese Waage … (vorher speichern, falls geändert)'));
+        try { const r = await post('/scale/read', { stationId: s.id }); clear(result, h('div.msg.ok', `Gewicht: ${kg(r.weight)}${r.raw ? ` · empfangen: ${JSON.stringify(r.raw.slice(-60))}` : ''}`)); }
+        catch (e) { clear(result, h('div.msg.err', e.message)); }
+      } },
+      { label: 'Löschen', cls: 'danger', onClick: async (cl) => { if (await confirmDlg(`Packplatz ${s.name} löschen?`, { danger: true, ok: 'Löschen' })) { await del(`/admin/stations/${s.id}`); cl(); await refresh(); stations(clear(box)); } } }] : []),
       { label: 'Abbrechen', onClick: cl => cl() },
       { label: 'Speichern', cls: 'primary', onClick: async (cl) => {
         const v = f.get();
-        const body = { name: v.name, clientId: Number(v.clientId) || null, labelPrinterId: Number(v.labelPrinterId) || null, documentPrinterId: Number(v.documentPrinterId) || null, active: v.active };
-        try { s ? await put(`/admin/stations/${s.id}`, body) : await post('/admin/stations', body); cl(); await refresh(); toast('Gespeichert – Seite ggf. neu laden', 'ok'); stations(clear(box)); } catch (e) { toast(e.message, 'err'); }
+        const scale = {};
+        for (const [k, val] of Object.entries(v)) if (k.startsWith('scale.') && val !== '') scale[k.slice(6)] = ['agentId', 'tcpPort', 'baudRate', 'dataBits', 'stopBits'].includes(k.slice(6)) ? Number(val) : val;
+        const body = { name: v.name, clientId: Number(v.clientId) || null, labelPrinterId: Number(v.labelPrinterId) || null, documentPrinterId: Number(v.documentPrinterId) || null, active: v.active, settings: { ...(s?.settings || {}), scale } };
+        try { s ? await put(`/admin/stations/${s.id}`, body) : await post('/admin/stations', body); cl(); await refresh(); toast('Gespeichert', 'ok'); stations(clear(box)); } catch (e) { toast(e.message, 'err'); }
       } }] });
   };
-  box.append(listPanel('Packplätze', ['Name', 'Mandant', 'Etikettendrucker', 'Dokumentendrucker', 'Status'],
-    list.map(s => h('tr.click', { onclick: () => edit(s) }, h('td', h('b', s.name)), h('td', cls.find(c => c.id === s.clientId)?.name || ''), h('td', prs.find(p => p.id === s.labelPrinterId)?.name || h('span.muted', 'Browser')), h('td', prs.find(p => p.id === s.documentPrinterId)?.name || h('span.muted', '–')), h('td', yes(s.active)))), () => edit(null),
-    'Jeder Arbeitsplatz wählt oben rechts seinen Packplatz – darüber werden Drucker und Mandant bestimmt.'));
+  const scaleText = (s) => { const m = s.settings?.scale?.mode; return !m || m === 'none' ? h('span.muted', '–') : m === 'tcp' ? `Netzwerk ${s.settings.scale.host || '?'}` : m === 'agent' ? `Agent ${s.settings.scale.port || '?'}` : 'Browser'; };
+  box.append(listPanel('Packplätze', ['Name', 'Mandant', 'Etikettendrucker', 'Dokumentendrucker', 'Waage', 'Status'],
+    list.map(s => h('tr.click', { onclick: () => edit(s) }, h('td', h('b', s.name)), h('td', cls.find(c => c.id === s.clientId)?.name || ''), h('td', prs.find(p => p.id === s.labelPrinterId)?.name || h('span.muted', 'Browser')), h('td', prs.find(p => p.id === s.documentPrinterId)?.name || h('span.muted', '–')), h('td', scaleText(s)), h('td', yes(s.active)))), () => edit(null),
+    'Jeder Arbeitsplatz wählt oben rechts seinen Packplatz – darüber werden Drucker, Waage und Mandant bestimmt.'));
 }
 
 // --- Benutzer ---------------------------------------------------------------------------
@@ -293,9 +325,67 @@ async function interfaces(box) {
     listPanel('Druckagenten', ['Name', 'Rechner', 'Version', 'Zuletzt gesehen', 'Status', ''],
       agents.map(a => h('tr', h('td', h('b', a.name)), h('td', a.hostname || h('span.muted', 'noch nie verbunden')), h('td', a.version || ''), h('td.small', a.last_seen ? dt(a.last_seen) : '–'), h('td', yes(a.active)),
         h('td', a.active ? h('button.btn.sm.danger', { onclick: async () => { if (await confirmDlg(`Agent ${a.name} sperren?`, { danger: true, ok: 'Sperren' })) { await del(`/admin/agents/${a.id}`); interfaces(clear(box)); } } }, 'Sperren') : null))), newAgent,
-      h('span', 'Download: ', h('a', { href: '/downloads/print-agent.js' }, 'print-agent.js'), ' · ', h('a', { href: '/downloads/windows/raw-print.ps1' }, 'windows/raw-print.ps1'), ' · ', h('a', { href: '/downloads/agent-config.example.json' }, 'agent-config.example.json'), ' – Start mit „node print-agent.js“ (Node.js ≥ 18). Danach unter Drucker die Anbindung „Druckagent“ wählen.')),
+      h('span', 'Download: ', h('a', { href: '/downloads/print-agent.js' }, 'print-agent.js'), ' · ', h('a', { href: '/downloads/windows/raw-print.ps1' }, 'windows/raw-print.ps1'), ' · ', h('a', { href: '/downloads/windows/scale-read.ps1' }, 'windows/scale-read.ps1'), ' · ', h('a', { href: '/downloads/agent-config.example.json' }, 'agent-config.example.json'), ' – Start mit „node print-agent.js“ (Node.js ≥ 18). Danach unter Drucker die Anbindung „Druckagent“ wählen.')),
     h('div.panel', h('div.panel-h', h('h2', 'Hotfolder (Dateischnittstelle)'), h('div.actions', h('button.btn.primary', { onclick: async () => { const v = hfForm.get(); try { await put('/admin/settings', { hotfolder: { ...v, clientId: Number(v.clientId) || null, stationId: Number(v.stationId) || null } }); toast('Gespeichert', 'ok'); } catch (e) { toast(e.message, 'err'); } } }, 'Speichern'))),
       h('div.panel-b.stack', hfForm.el, h('div.small.muted', 'CSV- oder JSON-Dateien in „in“ ablegen. Ergebnisse (Sendungsnummern, Fehler) landen in „out“ als .result.json/.result.csv, die Originaldatei in „done“ bzw. „error“. Abfrage alle 10 Sekunden.'))));
+}
+
+// --- Offline-Betrieb: Routendatenbank, Nummernkreise, Datenübertragung -------------------------
+async function fileBase64(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+async function offlineSection(box) {
+  const [info, ranges, transfers, accs] = await Promise.all([get('/admin/dpd/routing'), get('/admin/number-ranges'), get('/admin/transfers?limit=50'), get('/admin/accounts')]);
+  const accName = (id) => accs.find(a => a.id === id)?.name || `Konto ${id}`;
+  // Routendatenbank
+  const fileIn = h('input', { type: 'file', multiple: true, accept: '.zip,.txt,.csv' });
+  const upload = async () => {
+    const files = [...fileIn.files];
+    if (!files.length) { toast('Datei wählen (GeoRouteDB_R….zip oder ROUTES, SERVICE, COUNTRY, DEPOTS)', 'err'); return; }
+    try {
+      const body = files.length === 1 && /\.zip$/i.test(files[0].name) ? { zip: await fileBase64(files[0]) } : { files: Object.fromEntries(await Promise.all(files.map(async f => [f.name, await fileBase64(f)]))) };
+      const r = await post('/admin/dpd/routing', body);
+      toast(`Routendatenbank ${r.version} importiert: ${nf(r.routes, 0)} Routen`, 'ok', 6000);
+      offlineSection(clear(box));
+    } catch (e) { toast(e.message, 'err', 8000); }
+  };
+  const routingPanel = h('div.panel', h('div.panel-h', h('h2', 'DPD-Routendatenbank (GeoRouting)')), h('div.panel-b.stack',
+    info.missing ? h('div.msg.warn', 'Noch nicht importiert – ohne Routendatenbank druckt DPD offline keine Etiketten.')
+      : h('table.list.compact', h('tbody', [['Version', info.version], ['Gültig bis', h(`span${info.expired ? '.tag.err' : ''}`, info.expiration || '–')], ['Importiert', dt(info.importedAt)], ['Inhalt', `${nf(info.routes, 0)} Routen · ${nf(info.depots, 0)} Depots · ${nf(info.countries, 0)} Länder · ${nf(info.services, 0)} Services`]].map(([k, v]) => h('tr', h('td.muted', k), h('td', v))))),
+    h('div.row.wrap', fileIn, h('button.btn.primary', { onclick: upload }, 'Importieren')),
+    h('div.small.muted', 'Die Routendatenbank gibt es von DPD (Kundenportal bzw. Depot) und wird regelmäßig aktualisiert – nach dem Ablaufdatum bitte die neue Version einspielen.')));
+  // Nummernkreise
+  const offlineAccs = accs.filter(a => ['dpd', 'dhl'].includes(a.carrier));
+  const editRange = (r) => {
+    const f = form([
+      { key: 'accountId', label: 'Frachtführer-Konto', type: 'select', options: offlineAccs.map(a => [a.id, `${a.carrierName}: ${a.name}`]) },
+      { key: 'name', label: 'Art', type: 'select', options: [['DPD Paketnummern', 'DPD Paketnummern (14-stellig)'], ['DHL Sendungsnummern', 'DHL Sendungsnummern (11 + Prüfziffer)']] },
+      { key: 'prefix', label: 'Präfix (z. B. DPD-Depot 0163)', placeholder: '0163' },
+      { key: 'digits', label: 'Stellen der laufenden Nummer', type: 'number', default: 10 },
+      { key: 'rangeStart', label: 'Von', type: 'number' }, { key: 'rangeEnd', label: 'Bis', type: 'number' },
+      { key: 'nextValue', label: 'Nächste Nummer (leer = Von)', type: 'number' }, { key: 'warnRemaining', label: 'Warnen ab Rest', type: 'number', default: 1000 },
+      { key: 'active', label: 'aktiv', type: 'checkbox', default: true },
+    ], r ? { accountId: r.carrier_account_id, name: r.name, prefix: r.prefix, digits: r.digits, rangeStart: r.range_start, rangeEnd: r.range_end, nextValue: r.next_value, warnRemaining: r.warn_remaining, active: r.active } : { name: 'DPD Paketnummern', digits: 10, warnRemaining: 1000, active: true });
+    modal(r ? 'Nummernkreis bearbeiten' : 'Neuer Nummernkreis', h('div.stack', h('div.msg.info.small', 'Nummernkreise vergibt der Frachtführer (DPD: Depot; DHL: Geschäftskundenportal → Vertragsdaten → Nummernkreise). Jede Nummer darf nur einmal verwendet werden.'), f.el), { buttons: [
+      { label: 'Abbrechen', onClick: c => c() },
+      { label: 'Speichern', cls: 'primary', onClick: async (c) => { const v = f.get(); try { r ? await put(`/admin/number-ranges/${r.id}`, { ...v, accountId: +v.accountId }) : await post('/admin/number-ranges', { ...v, accountId: +v.accountId }); c(); offlineSection(clear(box)); } catch (e) { toast(e.message, 'err'); } } }] });
+  };
+  const rangesPanel = listPanel('Nummernkreise (eigene Etiketten)', ['Konto', 'Art', 'Präfix', 'Von', 'Bis', 'Nächste', 'Frei', 'Status'],
+    ranges.map(r => h('tr.click', { onclick: () => editRange(r) }, h('td', accName(r.carrier_account_id)), h('td', r.name), h('td.mono', r.prefix), h('td.mono', String(r.range_start).padStart(r.digits, '0')), h('td.mono', String(r.range_end).padStart(r.digits, '0')),
+      h('td.mono', String(r.next_value).padStart(r.digits, '0')), h('td.num', h(`span${r.remaining <= r.warn_remaining ? '.tag.warn' : ''}`, nf(r.remaining, 0))), h('td', yes(r.active)))), offlineAccs.length ? () => editRange(null) : null,
+    offlineAccs.length ? null : 'Erst ein DPD- oder DHL-Konto anlegen.');
+  // Datenübertragungen
+  const transferPanel = listPanel('Datenübertragungen (EDI)', ['Erstellt', 'Konto', 'Datei', 'Größe', 'Status', 'Meldung', ''],
+    transfers.map(t => h('tr', h('td.nowrap', dt(t.created_at)), h('td', accName(t.carrier_account_id)), h('td.mono.small', t.filename), h('td.num', `${nf(t.size / 1024, 1)} KB`),
+      h('td', statusTag(t.status === 'sent' ? 'ok' : t.status === 'pending' ? 'queued' : 'error')), h('td.small', t.message || (t.sent_at ? `gesendet ${dt(t.sent_at)}` : '')),
+      h('td.nowrap', h('a.btn.sm', { href: `/api/v1/admin/transfers/${t.id}/content` }, 'Datei'), ' ',
+        h('button.btn.sm', { onclick: async () => { const r = await post(`/admin/transfers/${t.id}/send`); toast(r.ok ? 'Übertragen' : r.error, r.ok ? 'ok' : 'err', 6000); offlineSection(clear(box)); } }, 'Senden')))), null,
+    'Offline-Konten erzeugen beim Tagesabschluss die Sendungsdatei (DPD: MPSEXPDATA). Übertragungsart im Frachtführer-Konto einstellen; Fehlversuche werden alle 2 Minuten wiederholt.');
+  box.append(routingPanel, rangesPanel, transferPanel);
 }
 
 // --- Einstellungen ---------------------------------------------------------------------------
@@ -308,6 +398,9 @@ async function settings(box) {
   ], s.general, { cols: 3 });
   const scale = form([
     { key: 'baudRate', label: 'Baudrate', type: 'select', options: [['2400', '2400'], ['4800', '4800'], ['9600', '9600'], ['19200', '19200'], ['38400', '38400']] },
+    { key: 'dataBits', label: 'Datenbits', type: 'select', options: [['8', '8'], ['7', '7']] },
+    { key: 'parity', label: 'Parität', type: 'select', options: [['none', 'keine'], ['even', 'gerade (even)'], ['odd', 'ungerade (odd)']] },
+    { key: 'stopBits', label: 'Stoppbits', type: 'select', options: [['1', '1'], ['2', '2']] },
     { key: 'command', label: 'Abfragebefehl (z. B. W\\r\\n oder \\x05)', placeholder: 'leer = Waage sendet selbst' },
     { key: 'pattern', label: 'Erkennung (regulärer Ausdruck, Gruppe 1 = Gewicht)' },
     { key: 'unit', label: 'Einheit', type: 'select', options: [['kg', 'kg'], ['g', 'g']] },
@@ -325,8 +418,8 @@ async function settings(box) {
   const save = async (part, data) => { try { await put('/admin/settings', { [part]: data }); toast('Gespeichert', 'ok'); await refresh(); } catch (e) { toast(e.message, 'err'); } };
   box.append(
     h('div.panel', h('div.panel-h', h('h2', 'Allgemein'), h('div.actions', h('button.btn.primary', { onclick: () => save('general', gen.get()) }, 'Speichern'))), h('div.panel-b', gen.el)),
-    h('div.panel', h('div.panel-h', h('h2', 'Waage (Web Serial – Chrome/Edge)'), h('div.actions', h('button.btn.primary', { onclick: () => save('scale', { ...scale.get(), enabled: true }) }, 'Speichern'))),
-      h('div.panel-b.stack', scale.el, h('div.small.muted', 'Die Waage hängt per USB/RS-232 am Arbeitsplatz. Beim ersten Wiegen fragt der Browser einmalig nach der Schnittstelle. Funktioniert nur über https oder auf localhost.'))),
+    h('div.panel', h('div.panel-h', h('h2', 'Waage – Grundeinstellung (Protokoll)'), h('div.actions', h('button.btn.primary', { onclick: () => save('scale', { ...scale.get(), enabled: true }) }, 'Speichern'))),
+      h('div.panel-b.stack', scale.el, h('div.small.muted', 'Gilt für alle Packplätze, sofern dort nichts anderes eingetragen ist. Den Anschluss (Browser, Druckagent mit COM-Port, Netzwerkwaage) stellt man je Packplatz ein. Viele Waagen senden z. B. „ST,GS,+  2.345kg“ – die Erkennung nimmt die erste Zahl vor „kg“. Abfragebefehle: SICS/Mettler „S\\r\\n“, viele Industriewaagen „W\\r\\n“ oder ENQ „\\x05“.'))),
     h('div.panel', h('div.panel-h', h('h2', 'E-Mail-Versandavis'), h('div.actions', testTo, h('button.btn', { onclick: async () => { const r = await post('/admin/mail/test', { to: testTo.value }); toast(r.message, r.ok ? 'ok' : 'err', 7000); } }, 'Testmail'), h('button.btn.primary', { onclick: () => save('mail', mail.get()) }, 'Speichern'))),
       h('div.panel-b', mail.el)));
 }

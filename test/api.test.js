@@ -57,7 +57,7 @@ test('Anmeldung, Schutz und Rollen', async () => {
 
 test('Versand im Simulationsmodus: anlegen, Etikett, Nachdruck, Storno, Tagesabschluss', async () => {
   const meta = (await call('GET', '/meta')).body;
-  assert.equal(meta.carriers.length, 2);
+  assert.equal(meta.carriers.length, 3);
   assert.ok(meta.accounts.every(a => a.mode === 'simulation'));
   const r = await call('POST', '/shipments', { carrier: 'dhl', reference: 'TEST-000001', consignee: { name1: 'Anna Test', street: 'Weg 1', postalCode: '10115', city: 'Berlin', country: 'DE' }, parcels: [{ weight: '1,5' }], stationId: 1 });
   assert.equal(r.status, 200, JSON.stringify(r.body));

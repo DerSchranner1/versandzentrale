@@ -8,6 +8,7 @@ import { dayCloseListPdf, dangerousGoodsListPdf } from '../docs/lists.js';
 import { HttpError } from '../http.js';
 import { log, audit } from '../log.js';
 import { today } from '../util.js';
+import { createTransfer, sendTransfer, listTransfers } from './transfers.js';
 
 export function openShipments(accountId, date = today()) {
   return q.all(`SELECT * FROM shipments WHERE carrier_account_id = ? AND status = 'created' AND day_close_id IS NULL AND ship_date <= ? ORDER BY id`, accountId, date);
@@ -27,8 +28,12 @@ export function overview(user) {
 }
 
 function shipmentForCarrier(r) {
-  const parcels = q.all('SELECT * FROM parcels WHERE shipment_id = ? ORDER BY seq', r.id).map(p => ({ id: p.id, trackingNumber: p.tracking_number, weight: p.weight, carrierData: json(p.carrier_data, {}) }));
-  return { id: r.id, shipDate: r.ship_date, product: r.product, trackingNumbers: (r.tracking_numbers || '').split(',').filter(Boolean), parcels, carrierData: json(r.carrier_data, {}) };
+  const parcels = q.all('SELECT * FROM parcels WHERE shipment_id = ? ORDER BY seq', r.id).map(p => ({ id: p.id, trackingNumber: p.tracking_number, weight: p.weight, length: p.length, width: p.width, height: p.height, reference: p.reference, content: p.content, carrierData: json(p.carrier_data, {}) }));
+  return {
+    id: r.id, shipDate: r.ship_date, product: r.product, reference: r.reference, reference2: r.reference2,
+    consignee: json(r.consignee, {}), shipper: json(r.shipper, {}), coverAddress: json(r.cover_address), services: json(r.services, {}),
+    trackingNumbers: (r.tracking_numbers || '').split(',').filter(Boolean), parcels, carrierData: json(r.carrier_data, {}),
+  };
 }
 
 export async function closeDay(accountId, { date = today(), user, automatic = false, print = true, stationId } = {}) {
@@ -59,8 +64,11 @@ export async function closeDay(accountId, { date = today(), user, automatic = fa
     });
     for (const r of closedRows) q.run("UPDATE shipments SET status = 'closed', day_close_id = ?, closed_at = datetime('now') WHERE id = ?", id, r.id);
     for (const d of result.documents || []) q.insert('documents', { day_close_id: id, kind: d.kind, format: d.format, data: d.data, size: d.data.length, meta: d.meta || null });
+    for (const t of result.transfers || []) createTransfer({ accountId, dayCloseId: id, carrier: account.carrier, filename: t.filename, content: t.content, semaphore: t.semaphore });
     return id;
   });
+  // Datenübertragung (EDI) sofort versuchen; Fehler werden vom Zeitplaner wiederholt
+  for (const t of q.all("SELECT id FROM transfers WHERE day_close_id = ? AND status = 'pending'", closeId)) await sendTransfer(t.id);
   // eigene Liste (Bruttosummenliste) und ggf. Gefahrgutliste
   const close = q.get('SELECT * FROM day_closes WHERE id = ?', closeId);
   const shipments = closedRows.map(r => ({ ...r, productName: carrier.products.find(p => p.code === r.product)?.name }));
@@ -90,6 +98,7 @@ export function closeDetail(id) {
     ...c, carrierName: getCarrier(c.carrier).name,
     documents: q.all('SELECT id, kind, format, size, meta, created_at FROM documents WHERE day_close_id = ? ORDER BY id', id),
     shipments: q.all('SELECT id, reference, name1, postal_code, city, country, parcel_count, total_weight, tracking_numbers FROM shipments WHERE day_close_id = ? ORDER BY id', id),
+    transfers: listTransfers({ dayCloseId: id }),
   };
 }
 

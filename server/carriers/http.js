@@ -17,7 +17,7 @@ export class CarrierError extends Error {
 /**
  * @param {object} ctx  { carrier, account, shipmentId }
  * @param {string} operation  z. B. "createShipment"
- * @param {object} req  { method, url, headers, json, form, timeout }
+ * @param {object} req  { method, url, headers, json | form | body, timeout, logRequest }
  */
 export async function carrierFetch(ctx, operation, req) {
   const headers = { ...(req.headers || {}) };
@@ -28,7 +28,7 @@ export async function carrierFetch(ctx, operation, req) {
   } else if (req.form) {
     body = new URLSearchParams(req.form).toString();
     headers['Content-Type'] = 'application/x-www-form-urlencoded';
-  }
+  } else if (req.body !== undefined) body = req.body;
   const started = Date.now();
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), req.timeout || config.carrierTimeout);
@@ -44,7 +44,7 @@ export async function carrierFetch(ctx, operation, req) {
   commLog({
     carrier: ctx.carrier, accountId: ctx.account?.id, shipmentId: ctx.shipmentId, operation,
     method: req.method || 'GET', url: req.url, status: res?.status ?? null, durationMs: Date.now() - started,
-    request: req.logRequest ?? (req.json !== undefined ? req.json : req.form ?? null),
+    request: req.logRequest ?? (req.json !== undefined ? req.json : req.form ?? req.body ?? null),
     response: text || (res ? { headers: pickHeaders(respHeaders) } : null),
     error,
   });

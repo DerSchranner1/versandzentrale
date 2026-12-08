@@ -81,3 +81,13 @@ export function testLabelZpl(printerName, dpi = 203) {
 ^XZ
 `;
 }
+
+/** Feldtext mit Steuerzeichen (z. B. für 2D-Codes) – alles außer druckbarem ASCII als \XX für ^FH\ */
+export function fdHex(text) {
+  let out = '';
+  for (const b of Buffer.from(String(text ?? ''), 'latin1')) {
+    if (b < 32 || b > 126 || b === 0x5E || b === 0x7E || b === 0x5C) out += '\\' + b.toString(16).toUpperCase().padStart(2, '0');
+    else out += String.fromCharCode(b);
+  }
+  return out;
+}

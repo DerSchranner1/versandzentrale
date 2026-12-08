@@ -2,6 +2,8 @@
 import { q, getSetting, setSetting } from '../db.js';
 import { closeDay, openShipments } from './dayclose.js';
 import { pollHotfolder } from './importer.js';
+import { processQueue } from './shipments.js';
+import { sendPendingTransfers } from './transfers.js';
 import { purgeLogs, log } from '../log.js';
 import { today, nowHm } from '../util.js';
 
@@ -38,6 +40,9 @@ export function startScheduler() {
   const safe = (fn) => async () => { try { await fn(); } catch (e) { log.error('scheduler', e.message); } };
   timers.push(setInterval(safe(autoClose), 30_000));
   timers.push(setInterval(safe(pollHotfolder), 10_000));
+  // Notbetrieb: gepufferte Sendungen nachsenden; offene Datenübertragungen wiederholen
+  timers.push(setInterval(safe(() => processQueue()), 30_000));
+  timers.push(setInterval(safe(() => sendPendingTransfers()), 120_000));
   timers.push(setInterval(safe(dailyPurge), 3600_000));
   setTimeout(safe(dailyPurge), 5_000).unref();
   timers.forEach(t => t.unref());

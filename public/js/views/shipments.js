@@ -41,7 +41,7 @@ function list(root) {
     h('div.panel', h('div.panel-h.row.wrap',
       qIn, h('span.muted', 'von'), date('from'), h('span.muted', 'bis'), date('to'),
       sel('carrier', [['', 'Alle Frachtführer'], ...state.meta.carriers.map(c => [c.id, c.name])]),
-      sel('status', [['', 'Alle Status'], ['created', 'offen'], ['closed', 'abgeschlossen'], ['cancelled', 'storniert']]),
+      sel('status', [['', 'Alle Status'], ['created', 'offen'], ['queued', 'wartet (Notbetrieb)'], ['closed', 'abgeschlossen'], ['cancelled', 'storniert'], ['error', 'Fehler']]),
       h('div.actions', info, h('a.btn', { href: '#', onclick: (e) => { e.preventDefault(); location.href = `/api/v1/stats/export${qs(f)}`; } }, 'CSV-Export'))),
     h('div.scroll', { style: { maxHeight: 'calc(100vh - 190px)' } }, h('table.list', h('thead', h('tr', ['Nr.', 'Datum', 'Status', 'Frachtführer', 'Referenz', 'Empfänger', 'PLZ / Ort', 'Land', 'Pak.', 'Gewicht', 'Kosten', 'Sendungsnummer', 'Benutzer'].map(t => h('th', { class: ['Pak.', 'Gewicht', 'Kosten'].includes(t) ? 'num' : '' }, t)))), tbody)),
     h('div.panel-b.row.end', more))));
@@ -95,7 +95,8 @@ async function detail(root, id) {
     modal('Kommunikation mit dem Frachtführer', rows.length ? h('table.list.compact', h('thead', h('tr', ['Zeit', 'Vorgang', 'Status', 'Dauer'].map(t => h('th', t)))), h('tbody', rows.map(r => h('tr.click', { onclick: async () => { const full = await get(`/logs/comm/${r.id}`); modal(`${r.operation} ${r.status ?? ''}`, h('div.stack', h('div.mono.small', `${full.method} ${full.url}`), full.error ? h('div.msg.err', full.error) : null, h('h3', 'Anfrage'), h('pre.code', pretty(full.request)), h('h3', 'Antwort'), h('pre.code', pretty(full.response))), { wide: true }); } },
       h('td.nowrap', dt(r.ts)), h('td', r.operation), h('td', r.error ? h('span.tag.err', 'Fehler') : h(`span.tag.${r.status < 400 ? 'ok' : 'err'}`, r.status)), h('td.num', `${r.duration_ms} ms`))))) : h('div.empty', 'Keine Einträge (Simulation oder bereits bereinigt)'), { wide: true });
   };
-  const active = s.status === 'created';
+  const active = s.status === 'created' || s.status === 'queued';
+  const retry = async () => { try { const r = await post(`/shipments/${s.id}/retry`); toast(r.ok ? 'Übertragen' : `Noch nicht möglich: ${r.error}`, r.ok ? 'ok' : 'err', 6000); detail(root, id); } catch (e) { toast(e.message, 'err'); } };
   clear(root, h('div.page',
     h('div.page-h', h('a.btn.ghost', { href: '#/sendungen' }, '← Liste'), h('h1', `Sendung #${s.id}`), statusTag(s.status), carTag(s.carrier, s.carrierName), modeTag(s.mode),
       h('div.actions',
@@ -103,6 +104,9 @@ async function detail(root, id) {
         can('versand') && s.consignee.email && s.status !== 'cancelled' ? h('button.btn', { onclick: notify }, 'Versandavis senden') : null,
         can('admin') ? h('button.btn', { onclick: showLog }, 'Kommunikation') : null,
         can('versand') && active ? h('button.btn.danger', { onclick: cancel }, 'Stornieren') : null)),
+    s.status === 'queued' ? h('div.msg.warn', h('div', h('b', 'Notbetrieb: '), `${s.carrierName} war nicht erreichbar. Die Sendung wird automatisch übertragen (Versuch ${s.attempts}${s.nextAttempt ? `, nächster ${dt(s.nextAttempt)}` : ''}). Letzte Meldung: ${s.error || '–'}`),
+      can('versand') ? h('button.btn.sm', { onclick: retry }, 'Jetzt übertragen') : null) : null,
+    s.status === 'error' && s.error ? h('div.msg.err', h('b', 'Fehler: '), s.error) : null,
     h('div.grid.g3',
       h('div.panel', h('div.panel-h', h('h2', 'Empfänger')), h('div.panel-b', addrBlock(s.consignee))),
       h('div.panel', h('div.panel-h', h('h2', s.coverAddress ? 'Deckadresse (Absender auf Etikett)' : 'Absender')), h('div.panel-b', addrBlock(s.coverAddress || s.shipper))),

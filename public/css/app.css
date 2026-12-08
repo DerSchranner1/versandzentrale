@@ -152,6 +152,7 @@ table.grid-input input, table.grid-input select { height: 28px; }
 .car { display: inline-flex; align-items: center; font-weight: 750; font-size: 11px; padding: 2px 7px; border-radius: 4px; letter-spacing: .02em; }
 .car.dhl { background: #ffcc00; color: #d40511; }
 .car.gls { background: #061ab1; color: #ffd100; }
+.car.dpd { background: #dc0032; color: #fff; }
 .car.other { background: #444; color: #fff; }
 .msgs { display: flex; flex-direction: column; gap: 4px; }
 .msg { padding: 6px 9px; border-radius: 5px; font-size: 12.5px; display: flex; gap: 7px; align-items: flex-start; }

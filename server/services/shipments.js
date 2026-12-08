@@ -1,6 +1,6 @@
 // Sendungen: anlegen, prüfen, stornieren, nachdrucken, suchen
 import { q, json, tx, getSetting } from '../db.js';
-import { getCarrier, impl } from '../carriers/index.js';
+import { getCarrier, impl, localLabels } from '../carriers/index.js';
 import { loadAccount, getClient, listAccounts, getStation } from './masterdata.js';
 import { labelSpecForPrinter, printDocuments, getPrinter } from './printing.js';
 import { quote, listRates, priceFor } from './rates.js';
@@ -202,6 +202,50 @@ function summary(s) {
   return { clientId: s.clientId, carrierAccountId: s.account.id, carrier: s.account.carrier, product: s.product, mode: s.account.mode, price: priceOf(s), shipDate: s.shipDate };
 }
 
+/** Netzwerk-/Serverfehler des Frachtführers, bei denen ein späterer Versuch sinnvoll ist */
+export function isRetryable(e) {
+  if (!e?.carrierError) return false;
+  if (e.retryable) return true;
+  return [408, 429, 490].includes(Number(e.status)) || Number(e.status) >= 500;
+}
+
+const queueEnabled = (account) => account.config?.queueOnFailure === true || account.config?.queueOnFailure === 'true';
+
+function shipmentRow(s, user, source, labelSpec) {
+  return {
+    client_id: s.clientId, carrier_account_id: s.account.id, carrier: s.account.carrier, product: s.product, mode: s.account.mode,
+    reference: s.reference, reference2: s.reference2, ship_date: s.shipDate,
+    consignee: s.consignee, shipper: s.shipper, cover_address: s.coverAddress || null, services: s.services,
+    customs: s.customs || null, dangerous_goods: s.dangerousGoods || null,
+    parcel_count: s.parcels.length, total_weight: Math.round(s.parcels.reduce((a, p) => a + (p.weight || 0), 0) * 1000) / 1000,
+    name1: s.consignee.name1, postal_code: s.consignee.postalCode, city: s.consignee.city, country: s.consignee.country,
+    cost: priceOf(s), currency: 'EUR', label_format: labelSpec.type, order_id: s.orderId || null, station_id: s.station?.id || null,
+    created_by: user?.username || null, source, connection: s.account.config?.connection || 'online',
+  };
+}
+
+/** Ergebnis des Frachtführers in eine (neue oder gepufferte) Sendung schreiben */
+function applyResult(sid, parcelIds, s, result, logMark) {
+  q.run(`UPDATE shipments SET status = 'created', tracking_numbers = ?, return_tracking_number = ?, carrier_data = ?, error = NULL, pending = NULL, next_attempt = NULL, ship_date = ? WHERE id = ?`,
+    result.parcels.map(p => p.trackingNumber).join(','), result.returnTrackingNumber || null, JSON.stringify(result.carrierData || {}), s.shipDate, sid);
+  parcelIds.forEach((pid, i) => q.run('UPDATE parcels SET tracking_number = ?, routing_code = ?, carrier_data = ? WHERE id = ?',
+    result.parcels[i]?.trackingNumber ?? null, result.parcels[i]?.routingCode ?? null, JSON.stringify(result.parcels[i]?.carrierData || {}), pid));
+  for (const d of result.documents) {
+    q.insert('documents', { shipment_id: sid, parcel_id: d.parcelIndex != null ? parcelIds[d.parcelIndex] : null, kind: d.kind, format: d.format, data: d.data, size: d.data.length, meta: d.meta || null });
+  }
+  if (s.orderId) q.run("UPDATE orders SET status = 'shipped', shipment_id = ?, shipped_at = datetime('now') WHERE id = ?", sid, s.orderId);
+  // Protokolleinträge des Aufrufs der Sendung zuordnen
+  if (logMark != null) q.run("UPDATE comm_log SET shipment_id = ? WHERE id > ? AND shipment_id IS NULL AND account_id = ? AND operation IN ('createShipment','token','login')", sid, logMark, s.account.id);
+}
+
+function insertShipment(s, user, source, labelSpec, extra) {
+  const sid = q.insert('shipments', { ...shipmentRow(s, user, source, labelSpec), ...extra });
+  const parcelIds = s.parcels.map((p, i) => q.insert('parcels', {
+    shipment_id: sid, seq: i + 1, weight: p.weight, length: p.length, width: p.width, height: p.height, reference: p.reference, content: p.content,
+  }));
+  return { sid, parcelIds };
+}
+
 export async function createShipment(input, user, { source = 'dialog' } = {}) {
   const s = prepare(input, user);
   const { errors, warnings } = check(s);
@@ -216,40 +260,29 @@ export async function createShipment(input, user, { source = 'dialog' } = {}) {
   try {
     result = await impl(s.account).createShipment(ctxFor(s.account), s, { labelSpec });
   } catch (e) {
+    if (isRetryable(e) && queueEnabled(s.account) && input.allowQueue !== false) {
+      // Notbetrieb: Sendung puffern und automatisch nachsenden, sobald der Frachtführer wieder erreichbar ist
+      const pending = { input: { ...input, clientId: s.clientId, stationId: s.station?.id ?? input.stationId, print: input.print }, username: user?.username, userClientId: user?.clientId ?? null, labelSpec, printerId: printer?.id ?? null };
+      const { sid } = tx(() => insertShipment(s, user, source, labelSpec, { status: 'queued', pending: JSON.stringify(pending), error: e.message, attempts: 1, next_attempt: new Date(Date.now() + 60_000).toISOString() }));
+      if (s.orderId) q.run("UPDATE orders SET status = 'shipped', shipment_id = ? WHERE id = ?", sid, s.orderId);
+      audit(user, 'sendung.gepuffert', 'shipment', sid, { carrier: s.account.carrier, error: e.message });
+      log.warn('versand', `${s.account.carrierName} nicht erreichbar – Sendung ${sid} gepuffert (${e.message})`, null, user?.username);
+      return {
+        shipment: shipmentDetail(sid), print: [], queued: true,
+        warnings: [...warnings, { message: `${s.account.carrierName} ist gerade nicht erreichbar. Die Sendung ist gespeichert und wird automatisch übertragen; das Etikett druckt dann am Etikettendrucker des Packplatzes.`, level: 'warning' }],
+      };
+    }
     log.warn('versand', `Sendung abgelehnt (${s.account.carrierName}): ${e.message}`, { reference: s.reference }, user?.username);
     if (e.carrierError) throw new HttpError(422, e.message, { errors: e.messages?.filter(m => m.level !== 'warning') || [{ message: e.message }], warnings, carrier: true });
     throw e;
   }
 
-  const trackingNumbers = result.parcels.map(p => p.trackingNumber);
-  const totalWeight = Math.round(s.parcels.reduce((a, p) => a + (p.weight || 0), 0) * 1000) / 1000;
   const id = tx(() => {
-    const sid = q.insert('shipments', {
-      client_id: s.clientId, carrier_account_id: s.account.id, carrier: s.account.carrier, product: s.product, mode: s.account.mode,
-      status: 'created', reference: s.reference, reference2: s.reference2, ship_date: s.shipDate,
-      consignee: s.consignee, shipper: s.shipper, cover_address: s.coverAddress || null, services: s.services,
-      customs: s.customs || null, dangerous_goods: s.dangerousGoods || null,
-      parcel_count: s.parcels.length, total_weight: totalWeight,
-      name1: s.consignee.name1, postal_code: s.consignee.postalCode, city: s.consignee.city, country: s.consignee.country,
-      cost: priceOf(s), currency: 'EUR', tracking_numbers: trackingNumbers.join(','),
-      return_tracking_number: result.returnTrackingNumber || null, carrier_data: result.carrierData || {},
-      label_format: labelSpec.type, order_id: s.orderId || null, station_id: s.station?.id || null,
-      created_by: user?.username || null, source,
-    });
-    const parcelIds = s.parcels.map((p, i) => q.insert('parcels', {
-      shipment_id: sid, seq: i + 1, tracking_number: result.parcels[i]?.trackingNumber, weight: p.weight,
-      length: p.length, width: p.width, height: p.height, reference: p.reference, content: p.content,
-      routing_code: result.parcels[i]?.routingCode, carrier_data: result.parcels[i]?.carrierData || null,
-    }));
-    for (const d of result.documents) {
-      q.insert('documents', { shipment_id: sid, parcel_id: d.parcelIndex != null ? parcelIds[d.parcelIndex] : null, kind: d.kind, format: d.format, data: d.data, size: d.data.length, meta: d.meta || null });
-    }
-    if (s.orderId) q.run("UPDATE orders SET status = 'shipped', shipment_id = ?, shipped_at = datetime('now') WHERE id = ?", sid, s.orderId);
-    // Protokolleinträge des Aufrufs der Sendung zuordnen
-    q.run("UPDATE comm_log SET shipment_id = ? WHERE id > ? AND shipment_id IS NULL AND account_id = ? AND operation IN ('createShipment','token')", sid, logMark, s.account.id);
+    const { sid, parcelIds } = insertShipment(s, user, source, labelSpec, { status: 'created' });
+    applyResult(sid, parcelIds, s, result, logMark);
     return sid;
   });
-
+  const trackingNumbers = result.parcels.map(p => p.trackingNumber);
   audit(user, 'sendung.anlegen', 'shipment', id, { carrier: s.account.carrier, product: s.product, reference: s.reference, trackingNumbers });
   log.info('versand', `Sendung ${id} angelegt: ${s.account.carrierName} ${trackingNumbers.join(', ')}`, null, user?.username);
 
@@ -259,6 +292,46 @@ export async function createShipment(input, user, { source = 'dialog' } = {}) {
   if (input.notify !== false) notifyShipment(id).catch(e => log.warn('mail', `E-Mail-Avis fehlgeschlagen: ${e.message}`, { shipmentId: id }));
 
   return { shipment: shipmentDetail(id), print, warnings: [...warnings, ...(result.warnings || [])] };
+}
+
+/** Gepufferte Sendungen (Notbetrieb) erneut an den Frachtführer senden – vom Zeitplaner aufgerufen */
+export async function processQueue({ force = false, limit = 20, id = null } = {}) {
+  const rows = q.all(`SELECT id, pending, attempts, carrier_account_id FROM shipments WHERE status = 'queued' AND (:id IS NULL OR id = :id)
+                      AND (:force = 1 OR next_attempt IS NULL OR next_attempt <= :now) ORDER BY id LIMIT :lim`, { now: new Date().toISOString(), lim: limit, id, force: force ? 1 : 0 });
+  const out = [];
+  for (const r of rows) {
+    const p = json(r.pending, {});
+    const user = { username: p.username || 'notbetrieb', role: 'versand', clientId: p.userClientId ?? null };
+    let s;
+    try { s = prepare(p.input, user); }
+    catch (e) { q.run("UPDATE shipments SET status = 'error', error = ? WHERE id = ?", `Nachsenden nicht möglich: ${e.message}`, r.id); out.push({ id: r.id, ok: false, error: e.message }); continue; }
+    s.parcels = q.all('SELECT * FROM parcels WHERE shipment_id = ? ORDER BY seq', r.id).map(x => ({ weight: x.weight, length: x.length, width: x.width, height: x.height, reference: x.reference, content: x.content }));
+    const logMark = q.get('SELECT COALESCE(MAX(id), 0) AS m FROM comm_log').m;
+    try {
+      const result = await impl(s.account).createShipment(ctxFor(s.account, r.id), s, { labelSpec: p.labelSpec || { type: 'PDF', dpi: 203 } });
+      const parcelIds = q.all('SELECT id FROM parcels WHERE shipment_id = ? ORDER BY seq', r.id).map(x => x.id);
+      tx(() => applyResult(r.id, parcelIds, s, result, logMark));
+      log.info('versand', `Gepufferte Sendung ${r.id} übertragen: ${result.parcels.map(x => x.trackingNumber).join(', ')}`);
+      audit('notbetrieb', 'sendung.nachgesendet', 'shipment', r.id, { attempts: r.attempts + 1 });
+      if (p.input?.print !== false) {
+        const printer = p.printerId ? getPrinter(p.printerId) : (s.station?.labelPrinterId ? getPrinter(s.station.labelPrinterId) : null);
+        await printShipmentDocs(r.id, { printer, station: s.station, user }).catch(e => log.warn('druck', `Druck nach Nachsenden fehlgeschlagen: ${e.message}`, { shipmentId: r.id }));
+      }
+      notifyShipment(r.id).catch(() => {});
+      out.push({ id: r.id, ok: true });
+    } catch (e) {
+      const attempts = r.attempts + 1;
+      if (isRetryable(e)) {
+        const waitMin = Math.min(30, [1, 2, 5, 10, 15][attempts - 1] || 30);
+        q.run('UPDATE shipments SET attempts = ?, next_attempt = ?, error = ? WHERE id = ?', attempts, new Date(Date.now() + waitMin * 60_000).toISOString(), e.message, r.id);
+      } else {
+        q.run("UPDATE shipments SET status = 'error', attempts = ?, error = ? WHERE id = ?", attempts, e.message, r.id);
+        log.error('versand', `Gepufferte Sendung ${r.id} vom Frachtführer abgelehnt: ${e.message}`);
+      }
+      out.push({ id: r.id, ok: false, error: e.message });
+    }
+  }
+  return out;
 }
 
 /** Etiketten auf den Etikettendrucker, Begleitpapiere (Zoll) auf den Dokumentendrucker */
@@ -298,6 +371,7 @@ export function shipmentDetail(id) {
     consignee: json(r.consignee, {}), shipper: json(r.shipper, {}), coverAddress: json(r.cover_address),
     services: json(r.services, {}), customs: json(r.customs), dangerousGoods: json(r.dangerous_goods),
     parcelCount: r.parcel_count, totalWeight: r.total_weight, cost: r.cost, currency: r.currency,
+    connection: r.connection, attempts: r.attempts, nextAttempt: r.next_attempt,
     trackingNumbers: (r.tracking_numbers || '').split(',').filter(Boolean), returnTrackingNumber: r.return_tracking_number,
     carrierData: json(r.carrier_data, {}), labelFormat: r.label_format, error: r.error,
     orderId: r.order_id, dayCloseId: r.day_close_id, stationId: r.station_id, createdBy: r.created_by, source: r.source,
@@ -336,7 +410,7 @@ export async function cancelShipment(id, user) {
   if (sh.status === 'closed') throw new HttpError(409, 'Sendung ist bereits im Tagesabschluss – Storno nur noch direkt beim Frachtführer möglich');
   const account = loadAccount(sh.carrierAccountId);
   try {
-    await impl(account).cancelShipment(ctxFor(account, id), sh);
+    if (sh.status === 'created') await impl(account).cancelShipment(ctxFor(account, id), sh);
   } catch (e) {
     log.warn('versand', `Storno ${id} fehlgeschlagen: ${e.message}`, null, user?.username);
     throw new HttpError(422, e.message);
@@ -355,13 +429,14 @@ export async function cancelShipment(id, user) {
 export async function reprintShipment(id, { printerId, stationId, kinds } = {}, user) {
   const sh = shipmentDetail(id);
   if (sh.status === 'cancelled') throw new HttpError(409, 'Stornierte Sendungen werden nicht gedruckt');
+  if (sh.status === 'queued') throw new HttpError(409, 'Die Sendung wartet noch auf den Frachtführer (Notbetrieb) – das Etikett druckt automatisch nach der Übertragung');
   const station = getStation(stationId ?? user?.stationId);
   const printer = printerId ? getPrinter(Number(printerId)) : (station?.labelPrinterId ? getPrinter(station.labelPrinterId) : null);
   const spec = labelSpecForPrinter(printer);
   const labelDocs = sh.documents.filter(d => d.kind === 'label');
   if (printer && labelDocs.length && labelDocs.every(d => d.format !== spec.type) && !(spec.type === 'ZPL' && labelDocs[0].format === 'PDF')) {
     const account = loadAccount(sh.carrierAccountId);
-    const r = account.mode === 'simulation'
+    const r = account.mode === 'simulation' && !localLabels(account)
       // Simulierte Etiketten mit den bestehenden Sendungsnummern neu erzeugen
       ? await impl(account).createShipment(ctxFor(account, id), { ...sh, services: {}, parcels: sh.parcels.map(p => ({ weight: p.weight })) }, { labelSpec: spec, trackingNumbers: sh.trackingNumbers })
       : await getCarrier(account.carrier).reprint(ctxFor(account, id), sh, { labelSpec: spec });

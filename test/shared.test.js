@@ -72,3 +72,98 @@ test('Gefahrgut: 1000-Punkte-Berechnung nach ADR 1.1.3.6', () => {
   assert.equal(total, 350);
   assert.equal(rows[2].points, 0);
 });
+
+// --- Aztec: unabhängiger Prüf-Decoder (Bit-Auslese nach ISO/IEC 24778 bzw. ZXing-Decoder) ---------
+function gfTables(w) {
+  const prim = { 4: 0x13, 6: 0x43, 8: 0x12D, 10: 0x409, 12: 0x1069 }[w];
+  const size = 1 << w, exp = [], log = [];
+  let x = 1;
+  for (let i = 0; i < size; i++) { exp[i] = x; x <<= 1; if (x & size) x ^= prim; }
+  for (let i = 0; i < size - 1; i++) log[exp[i]] = i;
+  const mul = (a, b) => (a && b ? exp[(log[a] + log[b]) % (size - 1)] : 0);
+  return { exp, mul };
+}
+function syndromesZero(words, ec, w) {
+  const F = gfTables(w);
+  for (let i = 1; i <= ec; i++) {
+    let acc = 0;
+    for (const c of words) acc = F.mul(acc, F.exp[i % ((1 << w) - 1)]) ^ c;
+    if (acc !== 0) return false;
+  }
+  return true;
+}
+function decodeAztec(sym) {
+  const c = Math.floor(sym.size / 2), compact = sym.compact;
+  const mb = [];
+  if (compact) {
+    const t = [], r = [], b = [], l = [];
+    for (let i = 0; i < 7; i++) { const off = c - 3 + i; t[i] = sym.get(off, c - 5); r[i] = sym.get(c + 5, off); b[20 - i - 14] = sym.get(off, c + 5); l[27 - i - 21] = sym.get(c - 5, off); }
+    mb.push(...t, ...r, ...b, ...l);
+  } else {
+    const t = [], r = [], b = [], l = [];
+    for (let i = 0; i < 10; i++) { const off = c - 5 + i + Math.floor(i / 5); t[i] = sym.get(off, c - 7); r[i] = sym.get(c + 7, off); b[29 - i - 20] = sym.get(off, c + 7); l[39 - i - 30] = sym.get(c - 7, off); }
+    mb.push(...t, ...r, ...b, ...l);
+  }
+  const modeWords = [];
+  for (let i = 0; i < mb.length; i += 4) modeWords.push(mb.slice(i, i + 4).reduce((a, v) => a * 2 + (v ? 1 : 0), 0));
+  assert.ok(syndromesZero(modeWords, compact ? 5 : 6, 4), 'Modusnachricht: Reed-Solomon fehlerhaft');
+  const bitsStr = modeWords.slice(0, compact ? 2 : 4).map(v => v.toString(2).padStart(4, '0')).join('');
+  const layers = parseInt(bitsStr.slice(0, compact ? 2 : 5), 2) + 1;
+  const dataWords = parseInt(bitsStr.slice(compact ? 2 : 5), 2) + 1;
+  // Datenbits Schicht für Schicht auslesen
+  const base = (compact ? 11 : 14) + layers * 4;
+  const amap = [];
+  if (compact) for (let i = 0; i < base; i++) amap[i] = i;
+  else {
+    const size = base + 1 + 2 * Math.floor((Math.floor(base / 2) - 1) / 15), oc = Math.floor(base / 2), cc = Math.floor(size / 2);
+    for (let i = 0; i < oc; i++) { const n = i + Math.floor(i / 15); amap[oc - i - 1] = cc - n - 1; amap[oc + i] = cc + n + 1; }
+  }
+  const raw = [];
+  for (let i = 0, ro = 0; i < layers; i++) {
+    const rs = (layers - i) * 4 + (compact ? 9 : 12), low = i * 2, high = base - 1 - low;
+    for (let j = 0; j < rs; j++) for (let k = 0; k < 2; k++) {
+      raw[ro + j * 2 + k] = sym.get(amap[low + k], amap[low + j]);
+      raw[ro + 2 * rs + j * 2 + k] = sym.get(amap[low + j], amap[high - k]);
+      raw[ro + 4 * rs + j * 2 + k] = sym.get(amap[high - k], amap[high - j]);
+      raw[ro + 6 * rs + j * 2 + k] = sym.get(amap[high - j], amap[low + k]);
+    }
+    ro += rs * 8;
+  }
+  const w = [4, 6, 6, 8, 8, 8, 8, 8, 8, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12][layers];
+  const words = [];
+  for (let off = raw.length % w; off + w <= raw.length; off += w) words.push(raw.slice(off, off + w).reduce((a, v) => a * 2 + (v ? 1 : 0), 0));
+  assert.ok(syndromesZero(words, words.length - dataWords, w), 'Daten: Reed-Solomon fehlerhaft');
+  const mask = (1 << w) - 1, bits = [];
+  for (const d of words.slice(0, dataWords)) {
+    assert.ok(d !== 0 && d !== mask, 'unzulässiges Datenwort');
+    if (d === 1 || d === mask - 1) for (let i = 0; i < w - 1; i++) bits.push(d > 1);
+    else for (let b = w - 1; b >= 0; b--) bits.push(((d >> b) & 1) === 1);
+  }
+  const read = (i, n) => bits.slice(i, i + n).reduce((a, v) => a * 2 + (v ? 1 : 0), 0);
+  const out = [];
+  let i = 0;
+  while (bits.length - i >= 5) {
+    assert.equal(read(i, 5), 31, 'erwartet Binary-Shift'); i += 5;
+    if (bits.length - i < 5) break;
+    let n = read(i, 5); i += 5;
+    if (n === 0) { if (bits.length - i < 11) break; n = read(i, 11) + 31; i += 11; }
+    if (bits.length - i < 8 * n) break;
+    for (let k = 0; k < n; k++) { out.push(read(i, 8)); i += 8; }
+  }
+  return { layers, dataWords, bytes: Buffer.from(out) };
+}
+
+test('Aztec: Symbol lässt sich unabhängig dekodieren (kompakt und Vollformat)', async () => {
+  const { aztec } = await import('../shared/aztec.js');
+  const samples = ['A', '[)>\x1e01\x1d0290411\x1d276\x1d327\x1d01630000000001\x1dGEOP\x1d123456\x1d342\x1dA-4711\x1d1/2\x1d2\x1dN\x1dTestweg 5\x1dNurnberg\x1d\x1e\x04', 'x'.repeat(200), 'Müller ' + '0123456789'.repeat(40)];
+  for (const s of samples) {
+    const sym = aztec(s, 23);
+    const d = decodeAztec(sym);
+    assert.equal(d.layers, sym.layers);
+    assert.equal(d.bytes.toString('latin1'), s, `Inhalt (${s.length} Zeichen, ${sym.compact ? 'kompakt' : 'voll'} ${sym.layers} Schichten)`);
+    // Zielscheibe: Mitte dunkel, Ring 1 hell, Ring 2 dunkel
+    const c = Math.floor(sym.size / 2);
+    assert.equal(sym.get(c, c), true); assert.equal(sym.get(c + 1, c), false); assert.equal(sym.get(c + 2, c), true);
+  }
+  assert.ok(aztec('x'.repeat(200)).compact === false);
+});
