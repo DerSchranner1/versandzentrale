@@ -7,7 +7,7 @@ import { glsClean } from '../../../shared/address.js';
 const MEDIA = 'application/glsVersion1+json';
 
 export const PRODUCTS = [
-  { code: 'PARCEL', name: 'GLS Paket (Business/EuroBusinessParcel)', maxWeight: 40 },
+  { code: 'PARCEL', name: 'GLS Paket', maxWeight: 40 },
   { code: 'EXPRESS', name: 'GLS Express', maxWeight: 40 },
 ];
 

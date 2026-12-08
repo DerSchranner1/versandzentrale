@@ -30,7 +30,7 @@ export const config = {
   sessionHours: Number(pick('VZ_SESSION_HOURS', 'sessionHours', 12)),
   // Hinter einem Reverse-Proxy mit HTTPS: true setzen (Secure-Cookies, X-Forwarded-For)
   trustProxy: String(pick('VZ_TRUST_PROXY', 'trustProxy', 'false')) === 'true',
-  hotfolder: path.resolve(ROOT, pick('VZ_HOTFOLDER', 'hotfolder', path.join('data', 'hotfolder'))),
+  hotfolder: path.resolve(ROOT, pick('VZ_HOTFOLDER', 'hotfolder', path.join(dataDir, 'hotfolder'))),
   adminPassword: pick('VZ_ADMIN_PASSWORD', 'adminPassword', null),
   // Timeout für Aufrufe der Frachtführer-APIs in ms
   carrierTimeout: Number(pick('VZ_CARRIER_TIMEOUT', 'carrierTimeout', 30000)),

@@ -166,7 +166,7 @@ export function check(s) {
     const expected = num(json(o?.data, {})?.expectedWeight);
     const tol = Number(getSetting('weightTolerancePercent', 10));
     const total = s.parcels.reduce((x, p) => x + (p.weight || 0), 0);
-    if (expected && Math.abs(total - expected) / expected * 100 > tol) warnings.push({ field: 'parcels', message: `Gewicht ${total.toFixed(2)} kg weicht mehr als ${tol} % vom Soll (${expected} kg) ab` });
+    if (expected && Math.abs(total - expected) / expected * 100 > tol) warnings.push({ field: 'parcels', message: `Gewicht ${total.toLocaleString('de-DE')} kg weicht mehr als ${tol} % vom Soll (${expected.toLocaleString('de-DE')} kg) ab` });
   }
   return { errors, warnings };
 }
@@ -212,6 +212,7 @@ export async function createShipment(input, user, { source = 'dialog' } = {}) {
   if (input.labelFormat === 'PDF' || input.labelFormat === 'ZPL') labelSpec = { ...labelSpec, type: input.labelFormat };
 
   let result;
+  const logMark = q.get('SELECT COALESCE(MAX(id), 0) AS m FROM comm_log').m;
   try {
     result = await impl(s.account).createShipment(ctxFor(s.account), s, { labelSpec });
   } catch (e) {
@@ -244,6 +245,8 @@ export async function createShipment(input, user, { source = 'dialog' } = {}) {
       q.insert('documents', { shipment_id: sid, parcel_id: d.parcelIndex != null ? parcelIds[d.parcelIndex] : null, kind: d.kind, format: d.format, data: d.data, size: d.data.length, meta: d.meta || null });
     }
     if (s.orderId) q.run("UPDATE orders SET status = 'shipped', shipment_id = ?, shipped_at = datetime('now') WHERE id = ?", sid, s.orderId);
+    // Protokolleinträge des Aufrufs der Sendung zuordnen
+    q.run("UPDATE comm_log SET shipment_id = ? WHERE id > ? AND shipment_id IS NULL AND account_id = ? AND operation IN ('createShipment','token')", sid, logMark, s.account.id);
     return sid;
   });
 

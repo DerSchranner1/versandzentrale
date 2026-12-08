@@ -7,35 +7,9 @@ import { HttpError } from '../http.js';
 import { log, audit } from '../log.js';
 import { config } from '../config.js';
 import { num, str } from '../util.js';
+import { parseCsv } from '../../shared/csv.js';
 
-/** CSV mit automatischer Trennzeichen-Erkennung (; , Tab), Anführungszeichen, BOM */
-export function parseCsv(text) {
-  text = String(text).replace(/^﻿/, '');
-  const first = text.split(/\r?\n/)[0] || '';
-  const delim = [';', '\t', ','].map(d => [d, first.split(d).length]).sort((a, b) => b[1] - a[1])[0][0];
-  const rows = [];
-  let row = [], field = '', inQ = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (inQ) {
-      if (c === '"' && text[i + 1] === '"') { field += '"'; i++; }
-      else if (c === '"') inQ = false;
-      else field += c;
-    } else if (c === '"') inQ = true;
-    else if (c === delim) { row.push(field); field = ''; }
-    else if (c === '\n' || c === '\r') {
-      if (c === '\r' && text[i + 1] === '\n') i++;
-      row.push(field); field = '';
-      if (row.some(x => x.trim() !== '')) rows.push(row);
-      row = [];
-    } else field += c;
-  }
-  row.push(field);
-  if (row.some(x => x.trim() !== '')) rows.push(row);
-  if (!rows.length) return [];
-  const header = rows[0].map(h => h.trim());
-  return rows.slice(1).map(r => Object.fromEntries(header.map((h, i) => [h, (r[i] ?? '').trim()])));
-}
+export { parseCsv };
 
 const ALIASES = {
   reference: ['referenz', 'reference', 'ref', 'auftrag', 'auftragsnummer', 'lieferschein', 'belegnummer', 'order'],
@@ -129,7 +103,7 @@ export function importOrders(items, { clientId, source = 'import' }, user) {
 export function findOrder(reference, clientId) {
   const r = q.get('SELECT * FROM orders WHERE reference = :ref AND (:c IS NULL OR client_id = :c) ORDER BY id DESC LIMIT 1', { ref: String(reference).trim(), c: clientId ?? null });
   if (!r) return null;
-  return { id: r.id, clientId: r.client_id, reference: r.reference, status: r.status, shipmentId: r.shipment_id, data: json(r.data, {}), createdAt: r.created_at };
+  return { id: r.id, clientId: r.client_id, reference: r.reference, status: r.status, source: r.source, shipmentId: r.shipment_id, data: json(r.data, {}), createdAt: r.created_at };
 }
 
 /** Stapelverarbeitung: jede Zeile wird eine Sendung (und gedruckt) */
@@ -179,7 +153,7 @@ export async function pollHotfolder() {
         fs.writeFileSync(path.join(dir, 'out', `${base}.result.json`), JSON.stringify(result, null, 2));
         if (hf.mode === 'ship' && Array.isArray(result)) {
           const csv = ['Zeile;Referenz;Status;Sendungsnummern;Fehler', ...result.map(r => [r.row, r.reference ?? '', r.ok ? 'OK' : 'FEHLER', (r.trackingNumbers || []).join(' '), (r.error || '').replace(/[;\n]/g, ' ')].join(';'))].join('\r\n');
-          fs.writeFileSync(path.join(dir, 'out', `${base}.result.csv`), '﻿' + csv);
+          fs.writeFileSync(path.join(dir, 'out', `${base}.result.csv`), '\uFEFF' + csv);
         }
         fs.renameSync(src, path.join(dir, 'done', `${Date.now()}_${f}`));
         log.info('hotfolder', `${f} verarbeitet`);

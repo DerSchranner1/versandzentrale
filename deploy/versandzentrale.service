@@ -1,0 +1,25 @@
+# systemd-Dienst (Linux). Installation:
+#   sudo useradd -r -s /usr/sbin/nologin versand
+#   sudo cp -r versandzentrale /opt/ && sudo chown -R versand: /opt/versandzentrale
+#   sudo cp deploy/versandzentrale.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now versandzentrale
+#   journalctl -u versandzentrale -f      (erstes Admin-Passwort steht im Log)
+[Unit]
+Description=versandzentrale – Multi-Carrier-Versand
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=versand
+WorkingDirectory=/opt/versandzentrale
+Environment=TZ=Europe/Berlin
+Environment=VZ_PORT=8080
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning server/main.js
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=full
+ReadWritePaths=/opt/versandzentrale/data
+
+[Install]
+WantedBy=multi-user.target

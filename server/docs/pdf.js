@@ -21,6 +21,7 @@ export function winAnsi(str) {
       const base = ch.normalize('NFD').replace(/[̀-ͯ]/g, '');
       const b = base.codePointAt(0);
       if (base && b >= 0x20 && b <= 0x7E) out.push(b);
+      else if (ch === '→') out.push(0x2D, 0x3E);
       else if (ch === 'ł') out.push(0x6C); else if (ch === 'Ł') out.push(0x4C);
       else if (ch === 'đ') out.push(0x64); else if (ch === 'Đ') out.push(0x44);
       else out.push(0x3F);

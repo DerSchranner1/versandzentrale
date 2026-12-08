@@ -1,0 +1,10 @@
+{
+  "server": "http://versandserver:8080",
+  "token": "pa_HIER_DAS_TOKEN_AUS_ADMIN_SCHNITTSTELLEN_EINTRAGEN",
+  "pollWait": 25,
+  "sumatraPath": "C:\\Program Files\\SumatraPDF\\SumatraPDF.exe",
+  "targets": {
+    "Zebra Packplatz 1": "windows:ZDesigner ZD421-203dpi ZPL",
+    "Laser Büro": "sumatra:HP LaserJet Pro M404"
+  }
+}

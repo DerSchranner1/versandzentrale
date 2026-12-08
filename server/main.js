@@ -36,7 +36,7 @@ function seed() {
   if (q.get('SELECT COUNT(*) AS n FROM clients').n) return;
   const clientId = q.insert('clients', {
     code: 'HAUPT', name: 'Mein Unternehmen',
-    sender: { name1: 'Mein Unternehmen GmbH', street: 'Bitte in Admin → Mandanten pflegen', houseNo: '1', postalCode: '80331', city: 'München', country: 'DE', email: 'versand@example.com', phone: '+49 89 0000000' },
+    sender: { name1: 'Mein Unternehmen GmbH', street: 'Bitte unter Einstellungen pflegen', houseNo: '1', postalCode: '80331', city: 'München', country: 'DE', email: 'versand@example.com', phone: '+49 89 0000000' },
     return_address: {},
   });
   saveAccount({ clientId, carrier: 'dhl', name: 'DHL (Simulation)', mode: 'simulation', config: {} });

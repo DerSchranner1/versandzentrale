@@ -212,7 +212,7 @@ export function registerCore(r) {
     const head = ['ID', 'Datum', 'Status', 'Frachtführer', 'Produkt', 'Konto', 'Referenz', 'Empfänger', 'PLZ', 'Ort', 'Land', 'Packstücke', 'Gewicht', 'Kosten', 'Sendungsnummern', 'Benutzer'];
     const esc = (v) => { const s = String(v ?? ''); return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
     const lines = rows.map(r => [r.id, r.ship_date, r.status, r.carrierName, r.product, r.account_name, r.reference, r.name1, r.postal_code, r.city, r.country, r.parcel_count, String(r.total_weight).replace('.', ','), r.cost != null ? String(r.cost).replace('.', ',') : '', r.trackingNumbers.join(' '), r.created_by].map(esc).join(';'));
-    sendBuffer(res, Buffer.from('﻿' + [head.join(';'), ...lines].join('\r\n'), 'utf8'), 'text/csv; charset=utf-8', `sendungen-${query.from || ''}-${query.to || ''}.csv`, false);
+    sendBuffer(res, Buffer.from('\uFEFF' + [head.join(';'), ...lines].join('\r\n'), 'utf8'), 'text/csv; charset=utf-8', `sendungen-${query.from || ''}-${query.to || ''}.csv`, false);
   });
 
   // --- Protokolle ---------------------------------------------------------------
