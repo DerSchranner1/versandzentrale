@@ -6,7 +6,7 @@ import { CarrierError } from '../http.js';
 import { needsCustoms } from '../../../shared/countries.js';
 import { storeOrders, getAuth, getTrackingData, toXml, tag, tags } from './soap.js';
 import { route, routingInfo } from './routing.js';
-import { labelModel, renderPdf, renderZpl } from './label.js';
+import { labelModel, renderPdf, renderZpl, labelOrigin } from './label.js';
 import { buildFile, mpsId } from './mpsexp.js';
 import { nextNumber, mod3736, listRanges } from '../../services/numbers.js';
 import { q } from '../../db.js';
@@ -221,7 +221,7 @@ async function createOffline(ctx, s, { labelSpec, trackingNumbers } = {}) {
     if (!/^\d{14}$/.test(no)) throw new CarrierError(`DPD-Nummernkreis liefert „${no}“ – erwartet 14 Ziffern (Präfix + laufende Nummer)`);
     return no;
   });
-  const origin = `${new Date().toISOString().slice(0, 10)} · versandzentrale · Route ${r.version || ''}${isTest(account) ? ' · TEST' : ''}`;
+  const origin = labelOrigin({ routeVersion: r.version });
   const models = s.parcels.map((pc, i) => labelModel({ s, account, route: r, parcel: pc, index: i + 1, count: s.parcels.length, parcelNo: numbers[i], serviceCode: code, origin, test: isTest(account) }));
   const warnings = [];
   if (r.ambiguous) warnings.push({ message: 'DPD-Routendatenbank liefert mehrere Routen – erste verwendet', level: 'warning' });
@@ -252,7 +252,7 @@ export async function reprint(ctx, shipment, { labelSpec }) {
   if (!cd.route) throw new CarrierError('Keine Routendaten gespeichert – Etikett kann nicht neu erzeugt werden');
   const r = { ...cd.route, sendingDepotInfo: q.get('SELECT * FROM dpd_depots WHERE depot = ?', String(cfg(ctx.account).sendingDepot)) };
   const s = { ...shipment, coverAddress: shipment.coverAddress };
-  const origin = `${shipment.shipDate} · versandzentrale · Route ${r.version || ''} · Nachdruck${cd.test ? ' · TEST' : ''}`;
+  const origin = labelOrigin({ routeVersion: r.version, reprint: true });
   const models = shipment.parcels.map((pc, i) => labelModel({ s, account: ctx.account, route: r, parcel: pc, index: i + 1, count: shipment.parcels.length, parcelNo: pc.trackingNumber, serviceCode: cd.serviceCode, origin, test: cd.test }));
   return { documents: render(models, labelSpec) };
 }
