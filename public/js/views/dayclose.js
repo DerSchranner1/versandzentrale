@@ -1,4 +1,5 @@
 // Tagesabschluss je Frachtführer-Konto
+import { alertBanner } from '../alerts.js';
 import { h, clear, toast, kg, dt, carTag, statusTag, modeTag, confirmDlg, modal } from '../dom.js';
 import { get, post } from '../api.js';
 import { state, can } from '../state.js';
@@ -66,6 +67,7 @@ export async function render(root) {
   }
 
   clear(root, h('div.page',
+    alertBanner(a => a.key.startsWith('transfer:')),
     h('div.panel',
       h('div.panel-h', h('h2', 'Offene Sendungen je Konto'), h('div.actions', can('versand') ? h('button.btn.primary', { onclick: () => run([...selected], `${selected.size} Konto/Konten`) }, 'Markierte abschließen') : null)),
       h('div.panel-b.tight', h('table.list', h('thead', h('tr', h('th'), ...['Mandant', 'Frachtführer', 'Konto', 'Sendungen', 'Pakete', 'Gewicht', '', 'Abschluss', 'Letzter Abschluss', ''].map(t => h('th', { class: ['Sendungen', 'Pakete', 'Gewicht'].includes(t) ? 'num' : '' }, t)))), ovBody))),

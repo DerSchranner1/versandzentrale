@@ -1,5 +1,5 @@
 // REST-API v1 – Versand, Recherche, Tagesabschluss, Verladung, Statistik, Protokolle, Druckagent
-import { q, json, getSetting } from '../db.js';
+import { q, json, getSetting, setSetting } from '../db.js';
 import { HttpError, badRequest, sendBuffer } from '../http.js';
 import { login, logout, changePassword, COOKIE } from '../auth.js';
 import { config } from '../config.js';
@@ -7,6 +7,8 @@ import { carrierInfo, getCarrier } from '../carriers/index.js';
 import { listClients, listAccounts, getStation } from '../services/masterdata.js';
 import * as ship from '../services/shipments.js';
 import { quote } from '../services/rates.js';
+import * as rates from '../services/rates.js';
+import { checkTable } from '../../shared/freight.js';
 import { completeClientJob, retryJob, agentJobsResolved, agentResult } from '../services/printing.js';
 import { readScale, agentScaleRequests, agentScaleResult, onAgentWork } from '../services/scale.js';
 import { trackShipment, trackingInfo, podDocument, transitStats } from '../services/tracking.js';
@@ -17,6 +19,7 @@ import * as loads from '../services/loading.js';
 import { stats } from '../services/stats.js';
 import { notifyShipment } from '../services/mail.js';
 import { audit } from '../log.js';
+import { listAlerts, resolveAlertById } from '../services/alerts.js';
 import { str } from '../util.js';
 
 const MIME = { PDF: 'application/pdf', ZPL: 'text/plain; charset=utf-8', PNG: 'image/png' };
@@ -319,6 +322,49 @@ export function registerCore(r) {
   r.post('/api/v1/fcc/invoices/columns', { role: 'admin' }, ({ body }) => { const rows = imp.parseCsv(String(body.csv || '')); const headers = rows.length ? Object.keys(rows[0]) : []; return { headers, detected: fcc.detectColumns(headers), sample: rows.slice(0, 5) }; });
   r.put('/api/v1/fcc/invoices/:id', { role: 'admin' }, ({ user, params, body }) => fcc.setInvoiceStatus(+params.id, body.status, body.note, user));
   r.delete('/api/v1/fcc/invoices/:id', { role: 'admin' }, ({ user, params }) => fcc.deleteInvoice(+params.id, user));
+
+  // Preislisten (verhandelte Vertragspreise je Frachtführer/Produkt, optional je Konto/Mandant und Zeitraum)
+  r.get('/api/v1/fcc/rates', { role: 'admin' }, () => rates.listRates());
+  r.get('/api/v1/fcc/rates/export', { role: 'admin' }, ({ query, res }) => {
+    const ids = String(query.ids || '').split(',').map(Number).filter(Boolean);
+    sendBuffer(res, Buffer.from(JSON.stringify(rates.exportRates(ids), null, 2)), 'application/json; charset=utf-8', `preislisten-${new Date().toLocaleDateString('sv-SE')}.json`, false);
+  });
+  r.get('/api/v1/fcc/rates/:id', { role: 'admin' }, ({ params }) => rates.getRate(+params.id));
+  r.post('/api/v1/fcc/rates', { role: 'admin' }, ({ user, body }) => { const t = rates.saveRate(body, user); audit(user, 'preisliste.anlegen', 'rate', t.id, { name: t.name }); return t; });
+  r.put('/api/v1/fcc/rates/:id', { role: 'admin' }, ({ user, params, body }) => { const t = rates.saveRate(body, user, +params.id); audit(user, 'preisliste.aendern', 'rate', t.id, { name: t.name }); return t; });
+  r.delete('/api/v1/fcc/rates/:id', { role: 'admin' }, ({ user, params }) => { const t = rates.getRate(+params.id); q.run('DELETE FROM rate_tables WHERE id = ?', t.id); audit(user, 'preisliste.loeschen', 'rate', t.id, { name: t.name }); return { ok: true }; });
+  r.post('/api/v1/fcc/rates/:id/copy', { role: 'admin' }, ({ user, params, body }) => { const t = rates.copyRate(+params.id, body || {}, user); audit(user, 'preisliste.kopieren', 'rate', t.id, { from: +params.id, percent: body?.percent || 0 }); return t; });
+  r.post('/api/v1/fcc/rates/import', { role: 'admin' }, ({ user, body }) => { const out = rates.importRates(body, user); audit(user, 'preisliste.import', 'rate', null, { count: out.imported }); return out; });
+  // Probe rechnen mit einer (auch ungespeicherten) Liste
+  r.post('/api/v1/fcc/rates/test', { role: 'admin' }, ({ body }) => {
+    const t = body.table || {};
+    const check = checkTable(t);
+    const input = body.input || {};
+    const parcels = (input.parcels || [{}]).map(p => ({ ...p, weight: Number(String(p.weight ?? 0).replace(',', '.')) || 0 }));
+    let result = null;
+    try { result = rates.calcCost({ ...t, carrier: t.carrier }, { ...input, parcels }); } catch (e) { check.errors.push(e.message); }
+    return { result, ...check };
+  });
+  r.get('/api/v1/fcc/fuel', { role: 'admin' }, () => getSetting('fuelSurcharges', {}));
+  r.put('/api/v1/fcc/fuel', { role: 'admin' }, ({ user, body }) => {
+    const out = {};
+    for (const [car, list] of Object.entries(body || {})) {
+      getCarrier(car);
+      out[car] = (Array.isArray(list) ? list : []).filter(x => /^\d{4}-\d{2}$/.test(x.from)).map(x => ({ from: x.from, percent: Number(String(x.percent).replace(',', '.')) || 0 })).sort((a, b) => a.from.localeCompare(b.from));
+    }
+    setSetting('fuelSurcharges', out);
+    audit(user, 'kraftstoffzuschlag.aendern', 'settings', null);
+    return out;
+  });
+  r.post('/api/v1/fcc/recalculate', { role: 'admin' }, ({ user, body }) => {
+    const out = rates.recalcCosts({ from: body.from, to: body.to, carrier: body.carrier || null, dryRun: !!body.dryRun });
+    if (!out.dryRun) audit(user, 'frachtkosten.neuberechnung', 'shipments', null, { from: body.from, to: body.to, carrier: body.carrier || null, changed: out.changed });
+    return out;
+  });
+
+  // --- Warnungen (Glocke in der Oberfläche) -------------------------------------
+  r.get('/api/v1/alerts', { role: 'leser' }, ({ query }) => listAlerts({ all: query.all === 'true' }));
+  r.post('/api/v1/alerts/:id/resolve', { role: 'admin' }, ({ user, params }) => { const ok = resolveAlertById(+params.id); audit(user, 'warnung.erledigt', 'alert', params.id); return { ok }; });
 
   // --- Frachtführer-Infos (z. B. für ERP) ---------------------------------------
   r.get('/api/v1/carriers', { role: 'leser' }, () => carrierInfo().map(({ accountFields, ...c }) => c));

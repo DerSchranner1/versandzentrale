@@ -472,6 +472,35 @@ const MIGRATIONS = [
   );
   CREATE INDEX idx_interface_log ON interface_log(interface_id, id);
   `,
+  // 4: Preislisten mit Gültigkeit/Konto/Mandant und Zuschlagsregeln, Warnungen, SFTP-Übertragung
+  `
+  ALTER TABLE rate_tables ADD COLUMN account_id INTEGER REFERENCES carrier_accounts(id) ON DELETE SET NULL;
+  ALTER TABLE rate_tables ADD COLUMN client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL;
+  ALTER TABLE rate_tables ADD COLUMN valid_from TEXT;
+  ALTER TABLE rate_tables ADD COLUMN valid_to TEXT;
+  ALTER TABLE rate_tables ADD COLUMN options TEXT;
+  ALTER TABLE rate_tables ADD COLUMN rules TEXT;
+  ALTER TABLE rate_tables ADD COLUMN note TEXT;
+  ALTER TABLE rate_tables ADD COLUMN updated_by TEXT;
+  CREATE INDEX idx_rate_tables_lookup ON rate_tables(carrier, product);
+
+  CREATE TABLE alerts (
+    id INTEGER PRIMARY KEY,
+    key TEXT NOT NULL UNIQUE,
+    level TEXT NOT NULL DEFAULT 'warn' CHECK (level IN ('info','warn','error')),
+    title TEXT NOT NULL,
+    message TEXT,
+    link TEXT,
+    count INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    resolved_at TEXT,
+    mailed_at TEXT
+  );
+
+  ALTER TABLE transfers ADD COLUMN next_attempt_at TEXT;
+  ALTER TABLE transfers ADD COLUMN target TEXT;
+  `,
 ];
 
 function norm(v) {

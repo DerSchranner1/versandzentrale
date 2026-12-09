@@ -70,7 +70,9 @@ class SmtpConn {
   }
 }
 
-export async function sendMail({ to, subject, text, settings }) {
+export async function sendMail({ to, subject, text, settings, noBcc = false }) {
+  const toList = (Array.isArray(to) ? to : String(to || '').split(/[,;\s]+/)).map(x => x.trim()).filter(Boolean);
+  if (!toList.length) throw new Error('Kein Empfänger');
   const s = settings || getMailSettings();
   const secret = getSetting('mail_secret', null);
   const password = secret ? decrypt(secret).password : '';
@@ -98,12 +100,12 @@ export async function sendMail({ to, subject, text, settings }) {
     if (s.user) await c.cmd(`AUTH PLAIN ${Buffer.from(`\0${s.user}\0${password}`).toString('base64')}`, [235]);
     const from = /<([^>]+)>/.exec(s.from)?.[1] || s.from;
     await c.cmd(`MAIL FROM:<${from}>`, [250]);
-    const rcpts = [to, ...String(s.bcc || '').split(/[,;\s]+/).filter(Boolean)];
+    const rcpts = [...toList, ...(noBcc ? [] : String(s.bcc || '').split(/[,;\s]+/).filter(Boolean))];
     for (const rc of rcpts) await c.cmd(`RCPT TO:<${rc}>`, [250, 251]);
     await c.cmd('DATA', [354]);
     const body = Buffer.from(text.replace(/\r?\n/g, '\r\n'), 'utf8').toString('base64').replace(/.{76}/g, '$&\r\n');
     const msg = [
-      `From: ${encodeHeader(s.from)}`, `To: <${to}>`, `Subject: ${encodeHeader(subject)}`,
+      `From: ${encodeHeader(s.from)}`, `To: ${toList.map(x => `<${x}>`).join(', ')}`, `Subject: ${encodeHeader(subject)}`,
       `Date: ${new Date().toUTCString()}`, `Message-ID: <${crypto.randomUUID()}@${host}>`,
       'MIME-Version: 1.0', 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', body,
     ].join('\r\n');

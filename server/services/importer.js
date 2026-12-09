@@ -5,82 +5,12 @@ import { HttpError } from '../http.js';
 import { audit } from '../log.js';
 import { num, str } from '../util.js';
 import { parseCsv } from '../../shared/csv.js';
+import { rowToInput } from '../../shared/csv-columns.js';
 
 export { parseCsv };
 
-const ALIASES = {
-  reference: ['referenz', 'reference', 'ref', 'auftrag', 'auftragsnummer', 'lieferschein', 'belegnummer', 'order'],
-  reference2: ['referenz2', 'reference2', 'kundenreferenz'],
-  'consignee.name1': ['name1', 'name', 'firma', 'empfaenger', 'empfänger', 'company'],
-  'consignee.name2': ['name2', 'zusatz1', 'ansprechpartner_name'],
-  'consignee.name3': ['name3', 'zusatz2', 'abteilung'],
-  'consignee.street': ['strasse', 'straße', 'street', 'adresse'],
-  'consignee.houseNo': ['hausnummer', 'hausnr', 'nr', 'houseno', 'house_no'],
-  'consignee.addressExtra': ['adresszusatz', 'zusatz', 'address2'],
-  'consignee.postalCode': ['plz', 'postleitzahl', 'zip', 'postalcode', 'postal_code'],
-  'consignee.city': ['ort', 'stadt', 'city'],
-  'consignee.country': ['land', 'country', 'laendercode', 'ländercode', 'iso'],
-  'consignee.state': ['bundesland', 'state', 'provinz', 'province'],
-  'consignee.email': ['email', 'e-mail', 'mail'],
-  'consignee.phone': ['telefon', 'phone', 'tel'],
-  'consignee.contact': ['ansprechpartner', 'kontakt', 'contact'],
-  'consignee.customerNo': ['kundennummer', 'kdnr', 'customerno', 'customer_no'],
-  'consignee.type': ['adresstyp', 'type'],
-  'consignee.lockerId': ['packstation', 'lockerid'],
-  'consignee.postNumber': ['postnummer', 'postnumber'],
-  'consignee.retailId': ['filiale', 'postfiliale', 'retailid'],
-  'consignee.parcelShopId': ['paketshop', 'parcelshopid', 'parcelshop'],
-  weight: ['gewicht', 'weight', 'kg'],
-  count: ['anzahl', 'packstuecke', 'packstücke', 'pakete', 'count', 'parcels'],
-  length: ['laenge', 'länge', 'length'], width: ['breite', 'width'], height: ['hoehe', 'höhe', 'height'],
-  content: ['inhalt', 'content', 'warenbeschreibung'],
-  carrier: ['frachtfuehrer', 'frachtführer', 'carrier', 'versender'],
-  carrierAccountId: ['konto', 'accountid', 'carrieraccountid'],
-  product: ['produkt', 'product', 'versandart'],
-  shipDate: ['versanddatum', 'shipdate', 'datum'],
-  cod: ['nachnahme', 'cod', 'nachnahmebetrag'],
-  insurance: ['versicherung', 'hoeherversicherung', 'insurance', 'warenwert'],
-  expectedWeight: ['sollgewicht', 'expectedweight'],
-  services: ['services', 'zusatzleistungen'],
-};
-
-const LOOKUP = new Map();
-for (const [k, list] of Object.entries(ALIASES)) for (const a of [k, ...list]) LOOKUP.set(a.toLowerCase().replace(/[\s_.-]/g, ''), k);
-
-// Nachnahme/Versicherung je Frachtführer
-const COD = { dhl: 'cashOnDelivery', gls: 'cash', dpd: 'cod' };
-const INSURANCE = { dhl: 'additionalInsurance', gls: 'addonliability', dpd: 'higherInsurance' };
-
-/** Flache Zeile (CSV) → Sendungs-Eingabe */
-export function rowToInput(row) {
-  const out = { consignee: {}, services: {} };
-  let weight, count, dims = {}, content, cod, insurance;
-  for (const [rawKey, value] of Object.entries(row)) {
-    if (value === '' || value === undefined) continue;
-    const keyNorm = rawKey.toLowerCase().replace(/[\s_.-]/g, '');
-    if (keyNorm.startsWith('service:') || rawKey.toLowerCase().startsWith('service:')) {
-      out.services[rawKey.split(':')[1].trim()] = /^(ja|x|1|true|yes)$/i.test(value) ? true : value;
-      continue;
-    }
-    const k = LOOKUP.get(keyNorm);
-    if (!k) continue;
-    if (k.startsWith('consignee.')) out.consignee[k.slice(10)] = String(value);
-    else if (k === 'weight') weight = num(value);
-    else if (k === 'count') count = num(value);
-    else if (['length', 'width', 'height'].includes(k)) dims[k] = num(value);
-    else if (k === 'content') content = value;
-    else if (k === 'cod') cod = num(value);
-    else if (k === 'insurance') insurance = num(value);
-    else if (k === 'services') { try { Object.assign(out.services, JSON.parse(value)); } catch { /* ignorieren */ } }
-    else if (k === 'carrier') out.carrier = String(value).toLowerCase();
-    else out[k] = typeof value === 'string' ? value : String(value);
-  }
-  out.parcels = [{ weight, count: count || 1, content, ...dims }];
-  if (cod) out.services[COD[out.carrier] || 'cashOnDelivery'] = { amount: cod };
-  if (insurance) out.services[INSURANCE[out.carrier] || 'additionalInsurance'] = insurance;
-  if (!out.product) delete out.product;
-  return out;
-}
+// Zeile → Sendungs-Eingabe liegt in shared/csv-columns.js (auch für die Demo im Browser)
+export { rowToInput };
 
 /** Aufträge für die Versandmaske importieren (Scan der Referenz lädt die Daten) */
 export function importOrders(items, { clientId, source = 'import' }, user) {

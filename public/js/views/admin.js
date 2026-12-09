@@ -4,10 +4,11 @@ import { get, post, put, del, qs } from '../api.js';
 import { state, loadMeta } from '../state.js';
 import { countryList } from '/shared/countries.js';
 import { handlePrintResults } from '../print-client.js';
+import { alertBanner } from '../alerts.js';
 
 const SECTIONS = [
   ['mandanten', 'Mandanten'], ['konten', 'Frachtführer-Konten'], ['drucker', 'Drucker'], ['packplaetze', 'Packplätze'], ['benutzer', 'Benutzer'],
-  ['frachtkosten', 'Frachtkosten'], ['offline', 'Offline & EDI'], ['schnittstellen', 'Schnittstellen'], ['einstellungen', 'Einstellungen'], ['system', 'System'],
+  ['offline', 'Offline & EDI'], ['schnittstellen', 'Schnittstellen'], ['einstellungen', 'Einstellungen'], ['system', 'System'],
 ];
 const COUNTRY_OPTS = countryList().map(c => [c.code, `${c.code} – ${c.name}`]);
 const ADDR = (prefix, label) => [
@@ -83,12 +84,56 @@ async function accounts(box) {
     const fields = [...base];
     for (const [g, fs] of Object.entries(groups)) {
       fields.push({ type: 'section', label: g });
-      for (const fdef of fs) fields.push({ key: `config.${fdef.key}`, label: fdef.label, type: fdef.type === 'checkbox' ? 'checkbox' : fdef.type === 'select' ? 'select' : fdef.type === 'password' ? 'password' : 'text', options: fdef.options, default: fdef.default, help: fdef.help, placeholder: fdef.placeholder, isSet: a?.secretsSet?.[fdef.key] });
+      for (const fdef of fs) fields.push({ key: `config.${fdef.key}`, label: fdef.label, type: ['checkbox', 'select', 'password', 'textarea'].includes(fdef.type) ? fdef.type : 'text', options: fdef.options, default: fdef.default, help: fdef.help, placeholder: fdef.placeholder, isSet: a?.secretsSet?.[fdef.key], when: fdef.when, span: fdef.type === 'textarea' ? 'sall' : undefined, rows: 4 });
     }
     const values = a ? { name: a.name, clientId: a.clientId, mode: a.mode, autoCloseTime: a.autoCloseTime || '', active: a.active, ...Object.fromEntries(Object.entries(a.config).map(([k, v]) => [`config.${k}`, v])) } : { clientId: state.clientId, mode: 'sandbox', active: true };
     const f = form(fields, values);
     const result = h('div');
-    modal(a ? `${car.name}: ${a.name}` : `Neues ${car.name}-Konto`, h('div.stack', CARRIER_HELP[car.id], f.el, result), { wide: true, buttons: [
+    // Felder nur zeigen, wenn ihre Bedingung passt (z. B. SFTP-Felder nur bei Übertragungsart SFTP)
+    const visible = () => {
+      for (const { input, f: fd } of Object.values(f.inputs)) {
+        if (!fd.when) continue;
+        const ok = Object.entries(fd.when).every(([k, vals]) => vals.includes(f.inputs[`config.${k}`]?.input.value ?? car.accountFields.find(x => x.key === k)?.default));
+        input.closest('label').style.display = ok ? '' : 'none';
+      }
+      sftpBox.style.display = f.inputs['config.transferMode']?.input.value === 'sftp' && (!f.inputs['config.connection'] || f.inputs['config.connection'].input.value === 'offline') ? '' : 'none';
+    };
+    const sftpBox = h('div.stack.sall', { style: { padding: '8px 0 4px' } });
+    if (car.transfer) {
+      const out = h('div');
+      const writeTest = h('input', { type: 'checkbox' });
+      const run = async (ignoreHostKey = false) => {
+        const v = f.get(); const config = {};
+        for (const [k, val] of Object.entries(v)) if (k.startsWith('config.sftp')) config[k.slice(7)] = val;
+        clear(out, h('div.msg.info', 'Teste Verbindung … (bis zu 20 Sekunden)'));
+        try {
+          const r = await post(a ? `/admin/accounts/${a.id}/transfer-test` : '/admin/transfer-test', { config, writeTest: writeTest.checked, ignoreHostKey });
+          const hk = r.hostKey;
+          clear(out, h(`div.msg.${r.ok ? 'ok' : 'err'}`, h('div', h('b', r.ok ? 'Verbindung in Ordnung' : 'Verbindung fehlgeschlagen'), r.ms ? h('span.small', ` · ${(r.ms / 1000).toFixed(1).replace('.', ',')} s`) : null)),
+            h('ul.steps', r.steps.map(st => h(`li.${st.ok ? 'ok' : 'bad'}`, h('span.i', st.ok ? '✓' : '✗'), h('span', st.text), h('span.ms', `${st.ms} ms`)))),
+            hk && !hk.known ? h('div.msg.warn', h('div', h('div', 'Fingerabdruck des Servers: ', h('code', hk.fingerprint), ` (${hk.type})`),
+              h('div.small', 'Mit dem Fingerabdruck aus den Unterlagen des Frachtführers vergleichen. Erst danach übernehmen – sonst wird nicht automatisch hochgeladen.'),
+              h('button.btn.sm.primary', { style: { marginTop: '6px' }, onclick: () => { f.inputs['config.sftpHostKey'].input.value = hk.fingerprint; toast('Fingerabdruck übernommen – Konto noch speichern', 'ok'); } }, 'Fingerabdruck übernehmen'))) : null,
+            hk && hk.matches === false ? h('div.msg.err', h('div', h('b', 'Achtung: '), `Der Server meldet ${hk.fingerprint}, gespeichert ist ein anderer. Nur übernehmen, wenn der Frachtführer den Wechsel bestätigt.`,
+              h('div', h('button.btn.sm', { style: { marginTop: '6px' }, onclick: () => run(true) }, 'Ohne gespeicherten Fingerabdruck erneut testen')))) : null);
+        } catch (e) { clear(out, h('div.msg.err', e.message)); }
+      };
+      sftpBox.append(h('div.row.wrap', h('button.btn', { type: 'button', onclick: () => run(false) }, 'SFTP testen'), h('label.check', writeTest, 'mit Schreibtest (legt kurz eine Testdatei an und löscht sie)')),
+        h('div.small.muted', 'Prüft der Reihe nach: Servername (DNS) → Port/Firewall → SSH → Fingerabdruck → Anmeldung → Zielverzeichnis. Läuft vom Server aus, auf dem versandzentrale installiert ist – also genau durch dessen Firewall. Ungespeicherte Eingaben werden mitgetestet.'), out);
+      f.inputs['config.sftpHostKey']?.input.closest('label').after(sftpBox);
+    }
+    for (const { input } of Object.values(f.inputs)) input.addEventListener('change', visible);
+    visible();
+    // Nummernkreis direkt am Konto zeigen (DPD/DHL offline)
+    const rangeInfo = h('div');
+    if (a && ['dpd', 'dhl'].includes(car.id)) get(`/admin/number-ranges?accountId=${a.id}`).then(rs => {
+      const act = rs.filter(r => r.active);
+      if (!act.length && car.id === 'dhl') return;
+      clear(rangeInfo, h(`div.msg.${!act.length || act.some(r => r.remaining <= r.warn_remaining) ? 'warn' : 'info'}`, h('div',
+        h('b', 'Nummernkreis: '), act.length ? act.map(r => `${r.prefix ? r.prefix + ' ' : ''}${String(r.range_start).padStart(r.digits, '0')}–${String(r.range_end).padStart(r.digits, '0')}, nächste ${String(r.next_value).padStart(r.digits, '0')}, frei ${nf(r.remaining, 0)}`).join(' · ') : 'noch keiner eingetragen – für Offline-Etiketten nötig',
+        ' ', h('a', { href: '#/admin/offline', onclick: () => document.querySelector('.modal-bg')?.remove() }, 'bearbeiten'))));
+    }).catch(() => {});
+    modal(a ? `${car.name}: ${a.name}` : `Neues ${car.name}-Konto`, h('div.stack', CARRIER_HELP[car.id], rangeInfo, f.el, result), { wide: true, buttons: [
       ...(a ? [{ label: 'Verbindung testen', onClick: async () => { clear(result, h('div.msg.info', 'Teste …')); const r = await post(`/admin/accounts/${a.id}/test`); clear(result, h(`div.msg.${r.ok ? 'ok' : 'err'}`, r.message)); } },
         { label: 'Deaktivieren', cls: 'danger', onClick: async (cl) => { try { await del(`/admin/accounts/${a.id}`); cl(); await refresh(); accounts(clear(box)); } catch (e) { toast(e.message, 'err'); } } }] : []),
       { label: 'Abbrechen', onClick: cl => cl() },
@@ -233,62 +278,10 @@ async function users(box) {
 }
 
 // --- Frachtkosten ----------------------------------------------------------------------
+// Die Pflege der Preislisten liegt im FCC (Frachtkosten → Preislisten); hier nur der Verweis
 async function rates(box) {
-  const list = await get('/admin/rates');
-  const edit = (r) => {
-    const t = r ? JSON.parse(JSON.stringify(r)) : { carrier: state.meta.carriers[0].id, product: state.meta.carriers[0].products[0].code, name: '', currency: 'EUR', zones: [{ name: 'DE', countries: 'DE' }], prices: [], surcharges: {}, active: true };
-    const body = h('div.stack');
-    const draw = () => {
-      const car = state.meta.carriers.find(c => c.id === t.carrier);
-      const weights = [...new Set(t.prices.map(p => p.maxWeight))].sort((a, b) => a - b);
-      if (!weights.length) weights.push(1, 5, 10, 31.5);
-      const cell = (zone, w) => {
-        const p = t.prices.find(x => x.zone === zone && x.maxWeight === w);
-        return h('input.num', { type: 'text', value: p ? String(p.price).replace('.', ',') : '', style: { width: '76px' }, onchange: (e) => {
-          const v = Number(e.target.value.replace(',', '.'));
-          t.prices = t.prices.filter(x => !(x.zone === zone && x.maxWeight === w));
-          if (e.target.value !== '' && Number.isFinite(v)) t.prices.push({ zone, maxWeight: w, price: v });
-        } });
-      };
-      const sc = t.surcharges;
-      sc.services = sc.services || {};
-      clear(body,
-        h('div.grid.g4',
-          h('label.field', h('span', 'Frachtführer'), h('select', { onchange: (e) => { t.carrier = e.target.value; t.product = state.meta.carriers.find(c => c.id === t.carrier).products[0].code; draw(); } }, state.meta.carriers.map(c => h('option', { value: c.id, selected: c.id === t.carrier }, c.name)))),
-          h('label.field', h('span', 'Produkt'), h('select', { onchange: (e) => { t.product = e.target.value; } }, car.products.map(p => h('option', { value: p.code, selected: p.code === t.product }, p.name)))),
-          h('label.field', h('span', 'Bezeichnung'), h('input', { type: 'text', value: t.name, oninput: (e) => { t.name = e.target.value; } })),
-          h('label.check', h('input', { type: 'checkbox', checked: t.active, onchange: (e) => { t.active = e.target.checked; } }), 'aktiv')),
-        h('h3', 'Zonen'),
-        h('table.list.grid-input', h('thead', h('tr', h('th', 'Zone'), h('th', 'Länder (ISO, Leerzeichen-getrennt; * = alle übrigen)'), h('th', 'nur PLZ (optional, z. B. 01-19 80-87)'), h('th'))),
-          h('tbody', t.zones.map((z, i) => h('tr', h('td', h('input', { type: 'text', value: z.name, style: { width: '120px' }, onchange: (e) => { const old = z.name; z.name = e.target.value; t.prices.forEach(p => { if (p.zone === old) p.zone = z.name; }); draw(); } })),
-            h('td', h('input', { type: 'text', value: Array.isArray(z.countries) ? z.countries.join(' ') : z.countries, onchange: (e) => { z.countries = e.target.value.toUpperCase(); } })),
-            h('td', h('input', { type: 'text', value: z.postalCodes || '', placeholder: 'alle', onchange: (e) => { z.postalCodes = e.target.value.trim() || undefined; } })),
-            h('td', h('button.btn.ghost.sm', { onclick: () => { t.zones.splice(i, 1); t.prices = t.prices.filter(p => p.zone !== z.name); draw(); } }, '✕')))))),
-        h('div', h('button.btn.sm', { onclick: () => { t.zones.push({ name: `Zone ${t.zones.length + 1}`, countries: '' }); draw(); } }, '+ Zone')),
-        h('h3', 'Preise je Packstück (Gewicht bis … kg)'),
-        h('table.list.grid-input', h('thead', h('tr', h('th', 'bis kg'), t.zones.map(z => h('th', z.name)), h('th'))),
-          h('tbody', weights.map(w => h('tr', h('td', h('b', nf(w, w % 1 ? 1 : 0))), t.zones.map(z => h('td', cell(z.name, w))), h('td', h('button.btn.ghost.sm', { onclick: () => { t.prices = t.prices.filter(p => p.maxWeight !== w); draw(); } }, '✕')))))),
-        h('div.row', h('input.num', { type: 'text', placeholder: 'kg', style: { width: '80px' }, id: 'newW' }), h('button.btn.sm', { onclick: () => { const w = Number(document.getElementById('newW').value.replace(',', '.')); if (w > 0) { t.zones.forEach(z => { if (!t.prices.some(p => p.zone === z.name && p.maxWeight === w)) t.prices.push({ zone: z.name, maxWeight: w, price: 0 }); }); draw(); } } }, '+ Gewichtsstufe')),
-        h('h3', 'Zuschläge'),
-        h('div.grid.g4',
-          ...[['dieselPercent', 'Kraftstoffzuschlag % (falls keine Monatswerte)'], ['tollPerParcel', 'Maut je Packstück €'], ['islandFee', 'Inselzuschlag €'], ['oversizeGirth', 'Sperrgut ab Gurtmaß cm'], ['oversizeFee', 'Sperrgutzuschlag €'],
-            ['shipmentFee', 'Grundgebühr je Sendung €'], ['minPrice', 'Mindestpreis je Sendung €'], ['peakPerParcel', 'Saisonzuschlag je Packstück €']].map(([k, l]) =>
-            h('label.field', h('span', l), h('input.num', { type: 'text', value: sc[k] != null ? String(sc[k]).replace('.', ',') : '', onchange: (e) => { const v = Number(e.target.value.replace(',', '.')); if (e.target.value === '') delete sc[k]; else sc[k] = v; } }))),
-          h('label.field', h('span', 'Saison von (MM-TT)'), h('input', { type: 'text', value: sc.peakFrom || '', placeholder: '11-15', onchange: (e) => { sc.peakFrom = e.target.value.trim() || undefined; } })),
-          h('label.field', h('span', 'Saison bis (MM-TT)'), h('input', { type: 'text', value: sc.peakTo || '', placeholder: '01-10', onchange: (e) => { sc.peakTo = e.target.value.trim() || undefined; } })),
-          h('label.field.s2', h('span', 'Insel-PLZ (Präfixe, Leerzeichen-getrennt)'), h('input', { type: 'text', value: sc.islandPostalCodes || '', onchange: (e) => { sc.islandPostalCodes = e.target.value; } }))),
-        h('h3', 'Servicepreise (je Sendung)'),
-        h('div.grid.g4', car.services.map(s => h('label.field', h('span', s.label.replace(/\s*\(.*\)$/, '')), h('input.num', { type: 'text', value: sc.services[s.code] != null ? String(sc.services[s.code]).replace('.', ',') : '', onchange: (e) => { if (e.target.value === '') delete sc.services[s.code]; else sc.services[s.code] = Number(e.target.value.replace(',', '.')); } })))));
-    };
-    draw();
-    modal(r ? `Frachtkosten: ${r.name}` : 'Neue Preistabelle', body, { wide: true, buttons: [
-      ...(r ? [{ label: 'Löschen', cls: 'danger', onClick: async (cl) => { if (await confirmDlg('Preistabelle löschen?', { danger: true, ok: 'Löschen' })) { await del(`/admin/rates/${r.id}`); cl(); rates(clear(box)); } } }] : []),
-      { label: 'Abbrechen', onClick: cl => cl() },
-      { label: 'Speichern', cls: 'primary', onClick: async (cl) => { try { r ? await put(`/admin/rates/${r.id}`, t) : await post('/admin/rates', t); cl(); toast('Gespeichert', 'ok'); rates(clear(box)); } catch (e) { toast(e.message, 'err'); } } }] });
-  };
-  box.append(listPanel('Frachtkosten', ['Frachtführer', 'Produkt', 'Bezeichnung', 'Zonen', 'Stufen', 'Status'],
-    list.map(r => h('tr.click', { onclick: () => edit(r) }, h('td', carTag(r.carrier, state.meta.carriers.find(c => c.id === r.carrier)?.name)), h('td.mono', r.product), h('td', r.name), h('td', r.zones.map(z => z.name).join(', ')), h('td.num', new Set(r.prices.map(p => p.maxWeight)).size), h('td', yes(r.active)))), () => edit(null),
-    'Grundlage für Preisvergleich und automatische Frachtführerwahl in der Versandmaske. Die mitgelieferten Tabellen sind Beispielwerte – bitte durch eure Vertragspreise ersetzen.'));
+  location.replace('#/frachtkosten/preise');
+  box.append(h('div.msg.info', 'Preislisten werden unter ', h('a', { href: '#/frachtkosten/preise' }, 'Frachtkosten → Preislisten'), ' gepflegt.'));
 }
 
 // --- Schnittstellen -------------------------------------------------------------------------
@@ -477,11 +470,12 @@ async function offlineSection(box) {
   // Datenübertragungen
   const transferPanel = listPanel('Datenübertragungen (EDI)', ['Erstellt', 'Konto', 'Datei', 'Größe', 'Status', 'Meldung', ''],
     transfers.map(t => h('tr', h('td.nowrap', dt(t.created_at)), h('td', accName(t.carrier_account_id)), h('td.mono.small', t.filename), h('td.num', `${nf(t.size / 1024, 1)} KB`),
-      h('td', statusTag(t.status === 'sent' ? 'ok' : t.status === 'pending' ? 'queued' : 'error')), h('td.small', t.message || (t.sent_at ? `gesendet ${dt(t.sent_at)}` : '')),
+      h('td', statusTag(t.status === 'sent' ? 'ok' : t.status === 'pending' ? 'queued' : 'error')),
+      h('td.small.wrap', t.message || (t.sent_at ? `gesendet ${dt(t.sent_at)}${t.target ? ` → ${t.target}` : ''}` : ''), t.status === 'error' && t.next_attempt_at ? h('div.muted', `${t.attempts}. Versuch · nächster ${dt(t.next_attempt_at)}`) : null),
       h('td.nowrap', h('a.btn.sm', { href: `/api/v1/admin/transfers/${t.id}/content` }, 'Datei'), ' ',
         h('button.btn.sm', { onclick: async () => { const r = await post(`/admin/transfers/${t.id}/send`); toast(r.ok ? 'Übertragen' : r.error, r.ok ? 'ok' : 'err', 6000); offlineSection(clear(box)); } }, 'Senden')))), null,
     'Offline-Konten erzeugen beim Tagesabschluss die Sendungsdatei (DPD: MPSEXPDATA). Übertragungsart im Frachtführer-Konto einstellen; Fehlversuche werden alle 2 Minuten wiederholt.');
-  box.append(routingPanel, rangesPanel, transferPanel);
+  box.append(alertBanner(a => /^(transfer|range|dpd-routing)/.test(a.key)), routingPanel, rangesPanel, transferPanel);
 }
 
 // --- Einstellungen ---------------------------------------------------------------------------
@@ -518,15 +512,11 @@ async function settings(box) {
   const fccForm = form([
     { key: 'abs', label: 'Toleranz Rechnungsprüfung (€ je Sendung)', type: 'number' }, { key: 'percent', label: 'oder (%)', type: 'number' },
   ], s.fcc.tolerance, { cols: 2 });
-  const fuel = JSON.parse(JSON.stringify(s.fcc.fuelSurcharges || {}));
-  const fuelBox = h('div.stack');
-  const drawFuel = () => clear(fuelBox, h('table.list.grid-input', h('thead', h('tr', h('th', 'Frachtführer'), h('th', 'gültig ab (Monat)'), h('th', 'Zuschlag %'), h('th'))),
-    h('tbody', Object.entries(fuel).flatMap(([car, list]) => list.map((x, i) => h('tr', h('td', state.meta.carriers.find(c => c.id === car)?.name || car),
-      h('td', h('input', { type: 'month', value: x.from, onchange: (e) => { x.from = e.target.value; } })),
-      h('td', h('input.num', { type: 'text', value: String(x.percent).replace('.', ','), style: { width: '80px' }, onchange: (e) => { x.percent = Number(e.target.value.replace(',', '.')) || 0; } })),
-      h('td', h('button.btn.ghost.sm', { onclick: () => { list.splice(i, 1); drawFuel(); } }, '✕'))))))),
-  h('div.row', state.meta.carriers.map(c => h('button.btn.sm', { onclick: () => { (fuel[c.id] ||= []).push({ from: new Date().toISOString().slice(0, 7), percent: 0 }); drawFuel(); } }, `+ ${c.name}`))));
-  drawFuel();
+  const alertForm = form([
+    { key: 'mailTo', label: 'Empfänger (mehrere mit Komma)', placeholder: 'versand@firma.de, it@firma.de', span: 's2' },
+    { key: 'mailLevel', label: 'Mailen ab', type: 'select', options: [['warn', 'Warnung (z. B. Nummernkreis wird knapp)'], ['error', 'nur Fehler (z. B. Übertragung gescheitert)']] },
+    { key: 'remindHours', label: 'Erinnern alle … Stunden, solange offen', type: 'number' },
+  ], s.alerts || {}, { cols: 4 });
   const testTo = h('input', { type: 'email', placeholder: 'Testempfänger', style: { width: '240px' } });
   const save = async (part, data) => { try { await put('/admin/settings', { [part]: data }); toast('Gespeichert', 'ok'); await refresh(); } catch (e) { toast(e.message, 'err'); } };
   box.append(
@@ -535,8 +525,12 @@ async function settings(box) {
       h('div.panel-b.stack', scale.el, h('div.small.muted', 'Gilt für alle Packplätze, sofern dort nichts anderes eingetragen ist. Den Anschluss (Browser, Druckagent mit COM-Port, Netzwerkwaage) stellt man je Packplatz ein. Viele Waagen senden z. B. „ST,GS,+  2.345kg“ – die Erkennung nimmt die erste Zahl vor „kg“. Abfragebefehle: SICS/Mettler „S\\r\\n“, viele Industriewaagen „W\\r\\n“ oder ENQ „\\x05“.'))),
     h('div.panel', h('div.panel-h', h('h2', 'Sendungsstatus & Zustellnachweis (POD)'), h('div.actions', h('button.btn.primary', { onclick: () => save('pod', pod.get()) }, 'Speichern'))),
       h('div.panel-b.stack', pod.el, h('div.small.muted', 'Fragt den Status offener Sendungen bei DHL (Shipment Tracking – Unified, eigener API-Key/Kontingent im Konto), GLS (ShipIT Tracking) und DPD (ParcelLifeCycle) ab und speichert den Zustellnachweis. Zugestellte Sendungen werden nicht mehr abgefragt.'))),
-    h('div.panel', h('div.panel-h', h('h2', 'Frachtkosten (FCC)'), h('div.actions', h('button.btn.primary', { onclick: () => save('fcc', { tolerance: fccForm.get(), fuelSurcharges: fuel }) }, 'Speichern'))),
-      h('div.panel-b.stack', fccForm.el, h('h3', 'Kraftstoff-/Dieselzuschlag je Monat'), fuelBox, h('div.small.muted', 'Die Frachtführer veröffentlichen den Zuschlag monatlich. Gilt ab dem eingetragenen Monat bis zum nächsten Eintrag und ersetzt den Wert in der Preistabelle.'))),
+    h('div.panel', h('div.panel-h', h('h2', 'Frachtkosten (FCC)'), h('div.actions', h('button.btn.primary', { onclick: () => save('fcc', { tolerance: fccForm.get() }) }, 'Speichern'))),
+      h('div.panel-b.stack', fccForm.el, h('div.small.muted', 'Preislisten und den monatlichen Kraftstoffzuschlag pflegt ihr unter ', h('a', { href: '#/frachtkosten/preise' }, 'Frachtkosten → Preislisten'), '.'))),
+    h('div.panel', h('div.panel-h', h('h2', 'Warnungen per E-Mail'), h('div.actions',
+      h('button.btn', { onclick: async () => { const r = await post('/admin/alerts/test-mail', { to: alertForm.get().mailTo }); toast(r.message, r.ok ? 'ok' : 'err', 7000); } }, 'Testmail'),
+      h('button.btn.primary', { onclick: () => save('alerts', alertForm.get()) }, 'Speichern'))),
+      h('div.panel-b.stack', alertForm.el, h('div.small.muted', 'Bei fehlgeschlagener Datenübertragung an Frachtführer, fast verbrauchtem Nummernkreis oder ablaufender DPD-Routendatenbank. Die Warnung steht außerdem an der Glocke oben rechts. Versand über den SMTP-Server aus „E-Mail-Versandavis“ (muss dafür nicht aktiviert sein).'))),
     h('div.panel', h('div.panel-h', h('h2', 'E-Mail-Versandavis'), h('div.actions', testTo, h('button.btn', { onclick: async () => { const r = await post('/admin/mail/test', { to: testTo.value }); toast(r.message, r.ok ? 'ok' : 'err', 7000); } }, 'Testmail'), h('button.btn.primary', { onclick: () => save('mail', mail.get()) }, 'Speichern'))),
       h('div.panel-b', mail.el)));
 }

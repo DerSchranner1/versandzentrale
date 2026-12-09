@@ -102,7 +102,7 @@ export function form(fields, values = {}, { cols = 2 } = {}) {
     const v = values[f.key] ?? f.default ?? '';
     if (f.type === 'select') input = h('select', f.options.map(([val, lab]) => h('option', { value: val, selected: String(val) === String(v) }, lab)));
     else if (f.type === 'checkbox') input = h('input', { type: 'checkbox', checked: v === true || v === 'true' || v === 1 });
-    else if (f.type === 'textarea') input = h('textarea', { rows: f.rows || 4 }, typeof v === 'object' ? JSON.stringify(v, null, 2) : v);
+    else if (f.type === 'textarea') input = h('textarea', { rows: f.rows || 4, placeholder: f.isSet ? '•••••••• (gespeichert – leer lassen = unverändert)' : f.placeholder || '', spellcheck: false }, typeof v === 'object' ? JSON.stringify(v, null, 2) : v);
     else input = h('input', { type: f.type === 'password' ? 'password' : f.type === 'number' ? 'text' : (f.type || 'text'), value: f.type === 'password' ? '' : v, placeholder: f.placeholder || (f.type === 'password' && f.isSet ? '•••••••• (gespeichert – leer lassen = unverändert)' : ''), autocomplete: f.type === 'password' ? 'new-password' : 'off', class: f.type === 'number' ? 'num' : '' });
     inputs[f.key] = { input, f };
     const wrap = f.type === 'checkbox'

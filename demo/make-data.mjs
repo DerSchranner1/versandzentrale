@@ -40,6 +40,7 @@ const { q } = db;
 const md = await import('../server/services/masterdata.js');
 const numbers = await import('../server/services/numbers.js');
 const routing = await import('../server/carriers/dpd/routing.js');
+const alertsSvc = await import('../server/services/alerts.js');
 
 let cookie = '';
 async function call(method, p, body, { raw = false, ok = true } = {}) {
@@ -80,6 +81,29 @@ routing.importRouting({
 });
 const dpdAcc = md.saveAccount({ carrier: 'dpd', name: 'DPD Offline (Simulation)', clientId, mode: 'simulation', active: true,
   config: { connection: 'offline', delisId: 'mustermann01', sendingDepot: '0163', customerNumber: '163123456', transferMode: 'directory', transferDirectory: '/srv/versand/dpd-out', codIban: 'DE02120300000000202051', codAccountHolder: 'Mustermann Versand GmbH' } });
+// Vertragspreise (verhandelt, je Konto) – die Beispielpreise bleiben als allgemeine Listen daneben
+const rule = (label, calc, amount, when = 'always', extra = {}) => ({ label, calc, amount, when, fuel: true, ...extra });
+const dhlContract = await call('POST', '/fcc/rates', { carrier: 'dhl', product: 'V01PAK', name: 'DHL Paket – Vertrag 2026', accountId: dhlAcc, validFrom: '2026-01-01', validTo: '2026-12-31',
+  note: 'Rahmenvertrag vom 14.11.2025, Staffel ab 25.000 Pakete/Jahr. Ansprechpartner: Vertrieb Region Süd.',
+  zones: [{ name: 'Inseln', countries: 'DE', postalCodes: '18565 25849 25859 25863 25869 25938 25946 25980 25992 25996 25997 25999 26465 26474 26486 26548 26571 26579 26757 27498' }, { name: 'DE', countries: 'DE' }],
+  prices: [[1, 3.49], [2, 3.79], [5, 4.29], [10, 5.39], [20, 7.19], [31.5, 9.49]].flatMap(([w, p]) => [{ zone: 'DE', maxWeight: w, price: p }, { zone: 'Inseln', maxWeight: w, price: Math.round((p + 4.5) * 100) / 100 }]),
+  options: { roundUp: 0.1, minPrice: 3.49 },
+  rules: [rule('Maut', 'kg', 0.012), rule('Energiezuschlag', 'pctFreight', 1.5), rule('Sperrgut', 'parcel', 22, 'girth', { value: 300 }), rule('Überlänge', 'parcel', 12.5, 'length', { value: 120 }),
+    rule('', 'shipment', 2.2, 'service', { value: 'cashOnDelivery', fuel: false }), rule('Nachnahme Inkasso', 'pctValue', 0.8, 'service', { value: 'cashOnDelivery', min: 0.5, fuel: false }),
+    rule('Transportversicherung bis 2.500 €', 'shipment', 6, 'service', { value: 'additionalInsurance', vMax: 2500 }), rule('Transportversicherung bis 25.000 €', 'shipment', 18, 'service', { value: 'additionalInsurance', vMin: 2500 }),
+    rule('', 'shipment', 1.4, 'service', { value: 'visualCheckOfAge' }), rule('', 'shipment', 2.1, 'service', { value: 'identCheck' }), rule('', 'shipment', 0, 'service', { value: 'preferredNeighbour' }),
+    rule('Packstation/Filiale', 'shipment', -0.15, 'consignee', { value: 'locker' }), rule('Peak Season', 'parcel', 0.25, 'season', { value: '11-20', value2: '12-24' })] });
+await call('POST', `/fcc/rates/${dhlContract.id}/copy`, { name: 'DHL Paket – Vertrag 2027', validFrom: '2027-01-01', percent: 3.9, surcharges: true, endPrevious: true });
+await call('POST', '/fcc/rates', { carrier: 'gls', product: 'PARCEL', name: 'GLS Paket – Vertrag 2026', accountId: glsAcc, validFrom: '2026-03-01', note: 'Angebot vom 02.02.2026, Zone „Nah“ = eigene Region Bayern.',
+  zones: [{ name: 'Nah', countries: 'DE', postalCodes: '80-87 90-97' }, { name: 'DE', countries: 'DE' }, { name: 'EU 1', countries: 'AT BE NL LU DK FR CZ PL' }, { name: 'EU 2', countries: 'IT ES PT SE FI IE SK SI HU HR RO BG GR EE LV LT' }],
+  prices: [...[[2, 3.55], [5, 3.95], [10, 4.95], [20, 6.85], [31.5, 8.9], [40, 12.4]].map(([w, p]) => ({ zone: 'Nah', maxWeight: w, price: p })),
+    ...[[2, 3.85], [5, 4.35], [10, 5.45], [20, 7.45], [31.5, 9.7], [40, 13.6]].map(([w, p]) => ({ zone: 'DE', maxWeight: w, price: p })),
+    ...[[5, 8.9], [10, 11.2], [20, 14.9], [31.5, 19.5, 0.35], [40, 23.9, 0.35]].map(([w, p, k]) => ({ zone: 'EU 1', maxWeight: w, price: p, ...(k ? { perKg: k } : {}) })),
+    ...[[5, 11.4], [10, 14.2], [20, 18.9], [31.5, 24.5, 0.45], [40, 29.9, 0.45]].map(([w, p, k]) => ({ zone: 'EU 2', maxWeight: w, price: p, ...(k ? { perKg: k } : {}) }))],
+  options: { volumetricDivisor: 5000, roundUp: 0.5 },
+  rules: [rule('Maut', 'parcel', 0.12, 'always', { countries: 'DE' }), rule('Inselzuschlag', 'shipment', 14.5, 'postal', { value: '18565 25849 25938 25946 25980 25992 25996 25997 25999 26465 26474 26486 26548 26571 26579 26757 27498', countries: 'DE' }),
+    rule('', 'shipment', 2.9, 'service', { value: 'cash', fuel: false }), rule('', 'shipment', 4.5, 'service', { value: 'guaranteed24' }), rule('', 'shipment', 0.35, 'service', { value: 'flexdelivery' }),
+    rule('Sperrgut', 'parcel', 18, 'girth', { value: 300 }), rule('PaketShop-Zustellung', 'shipment', -0.2, 'consignee', { value: 'parcelshop' })] });
 numbers.saveRange({ accountId: dpdAcc, name: 'DPD Paketnummern', prefix: '0163', rangeStart: 4500000, rangeEnd: 4599999, digits: 10, warnRemaining: 5000 });
 const glsTest = md.saveAccount({ carrier: 'gls', name: 'GLS Testumgebung', clientId, mode: 'sandbox', active: true,
   config: { endpoint: `http://127.0.0.1:${down.address().port}/backend/rs`, user: 'mv-test', password: 'geheim', contactId: '276a1b2c3d', queueOnFailure: true } });
@@ -256,6 +280,19 @@ await ifc.runInterface(hf.id, { force: true });
 q.run('UPDATE interfaces SET config = ? WHERE id = ?', JSON.stringify({ ...ifc.getInterface(hf.id).config, directory: 'D:\\Versand\\Hotfolder\\Shop' }), hf.id);
 q.run("UPDATE transfers SET message = NULL WHERE status = 'sent'");
 q.run("UPDATE carrier_accounts SET config = json_set(config, '$.transferDirectory', '/srv/versand/dpd-out') WHERE id = ?", dpdAcc);
+// DPD: Übertragung per SFTP an das Depot (Zugangsdaten sind Beispiele), Fingerabdruck bestätigt
+{
+  const a = md.loadAccount(dpdAcc);
+  md.saveAccount({ ...a, config: { ...a.config, transferMode: 'sftp', sftpHost: 'edi.depot0163.example', sftpPort: '22', sftpUser: 'mustermann01', sftpPassword: 'Beispiel-Passwort', sftpDirectory: '/in', sftpHostKey: 'SHA256:3m8k1pQ7cJ2wXv0bN4sTq9yE6hR5uL1aZgD8fK2oVcI', sftpTempName: true } }, dpdAcc);
+  const last = q.get("SELECT id, filename FROM transfers WHERE carrier_account_id = ? ORDER BY id DESC LIMIT 1", dpdAcc);
+  if (last) {
+    q.run("UPDATE transfers SET status = 'error', attempts = 3, sent_at = NULL, next_attempt_at = datetime('now', '+8 minutes'), message = ? WHERE id = ?", 'Keine Verbindung zu edi.depot0163.example:22 innerhalb von 20 s – vermutlich blockiert die Firewall ausgehend Port 22 (oder Servername/Port falsch)', last.id);
+    alertsSvc.raiseAlert(`transfer:${dpdAcc}`, { level: 'error', title: 'Datenübertragung an DPD fehlgeschlagen (DPD Offline (Simulation))', message: `${last.filename}: Keine Verbindung zu edi.depot0163.example:22 innerhalb von 20 s – vermutlich blockiert die Firewall ausgehend Port 22 (oder Servername/Port falsch). Neuer Versuch in 8 Minuten (Versuch 3 von 10). Ohne Übertragung fehlen dem Frachtführer die Sendungsdaten.`, link: '#/admin/offline' });
+  }
+  q.run('UPDATE number_ranges SET range_end = next_value + 1499, warn_remaining = 2000 WHERE carrier_account_id = ?', dpdAcc);
+  (await import('../server/services/alerts-checks.js')).checkRangeAlerts();
+  await call('PUT', '/admin/settings', { alerts: { mailTo: 'versandleitung@mustermann-versand.example, it@mustermann-versand.example', mailLevel: 'warn', remindHours: 24 } });
+}
 
 // =====================================================================================
 // Schnappschuss der API
@@ -323,6 +360,9 @@ await grab('/logs/app'); await grab('/logs/audit');
 for (const p of ['/admin/clients', '/admin/accounts', '/admin/printers', '/admin/stations', '/admin/users', '/admin/apikeys', '/admin/agents', '/admin/rates', '/admin/settings', '/admin/system',
   '/admin/interfaces', '/admin/number-ranges', '/admin/dpd/routing', '/admin/transfers?limit=50']) await grab(p);
 for (const i of (await call('GET', '/admin/interfaces')).list) await grab(`/admin/interfaces/${i.id}/log`);
+for (const t of await grab('/fcc/rates')) await grab(`/fcc/rates/${t.id}`);
+await grab('/fcc/fuel'); await grab('/alerts');
+for (const a of await call('GET', '/admin/accounts')) await grab(`/admin/number-ranges?accountId=${a.id}`);
 for (const dr of ['sqlite', 'postgres', 'mysql', 'mssql']) await grab(`/admin/interfaces/template?driver=${dr}&table=vz_versandauftraege`);
 
 // Vorlagen für Aktionen in der Demo: echte Antworten je Konto (Neuanlage, Prüfung, Preisvergleich)

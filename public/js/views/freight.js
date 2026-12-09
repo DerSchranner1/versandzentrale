@@ -6,7 +6,8 @@ import { columnChart, chartPanel, simpleTable } from '../charts.js';
 
 const DAY = 86400_000;
 const dfmt = (d) => d.toLocaleDateString('sv-SE');
-const TABS = [['auswertung', 'Auswertung'], ['rechnungen', 'Rechnungsprüfung'], ['optimierung', 'Einsparpotenzial']];
+const TABS = [['auswertung', 'Auswertung'], ['rechnungen', 'Rechnungsprüfung'], ['optimierung', 'Einsparpotenzial'], ['preise', 'Preislisten']];
+const ADMIN_TABS = ['rechnungen', 'preise'];
 const RESULT = { ok: ['OK', 'ok'], deviation: ['Abweichung', 'warn'], unknown: ['unbekannt', 'err'], duplicate: ['doppelt berechnet', 'err'], cancelled: ['storniert berechnet', 'err'], info: ['Info', ''] };
 const INV_STATUS = { open: ['offen', 'info'], checked: ['geprüft', 'info'], approved: ['freigegeben', 'ok'], disputed: ['reklamiert', 'err'] };
 const tag = (map, k) => { const [t, c] = map[k] || [k, '']; return h(`span.tag${c ? '.' + c : ''}`, t); };
@@ -16,9 +17,10 @@ export async function render(root, params = []) {
   const tab = TABS.find(t => t[0] === params[0])?.[0] || 'auswertung';
   const box = h('div.stack');
   clear(root, h('div.page',
-    h('div.panel', h('div.tabs', TABS.filter(([k]) => k !== 'rechnungen' || can('admin')).map(([k, l]) => h(`button${k === tab ? '.on' : ''}`, { onclick: () => { location.hash = `#/frachtkosten/${k}`; } }, l)))),
+    h('div.panel', h('div.tabs', TABS.filter(([k]) => !ADMIN_TABS.includes(k) || can('admin')).map(([k, l]) => h(`button${k === tab ? '.on' : ''}`, { onclick: () => { location.hash = `#/frachtkosten/${k}`; } }, l)))),
     box));
   if (tab === 'rechnungen') return invoices(box);
+  if (tab === 'preise') return (await import('./rates.js')).render(box, params.slice(1));
   if (tab === 'optimierung') return optimizer(box);
   return summary(box);
 }
@@ -51,7 +53,7 @@ async function summary(box) {
         tile('Frachtkosten (berechnet)', eur(t.cost || 0), t.parcels ? `Ø ${eur((t.cost || 0) / t.parcels)} je Packstück` : null),
         tile('Laut Rechnungen', t.invoiced != null ? eur(t.invoiced) : '–', t.invoiced != null ? `${nf(t.invoicedCount, 0)} Sendungen · Differenz ${signed((t.invoiced || 0) - (t.costInvoiced || 0))}` : 'noch keine Rechnung importiert'),
         tile('Sendungen', nf(t.shipments, 0), `${nf(t.parcels || 0, 0)} Packstücke`),
-        tile('Ohne Preistabelle', nf(noRate, 0), noRate ? 'unter Einstellungen → Frachtkosten ergänzen' : 'alle Produkte haben Preise')),
+        tile('Ohne Preistabelle', nf(noRate, 0), noRate ? 'unter Frachtkosten → Preislisten ergänzen' : 'alle Produkte haben Preise')),
       months.length ? chartPanel('Frachtkosten je Monat', columnChart({ categories: months.map(m => `${m.slice(5)}/${m.slice(2, 4)}`), series, height: 220, width: 900, integer: false, format: (v) => `${Math.round(v).toLocaleString('de-DE')} €` }),
         simpleTable(['Monat', ...carriers.map(c => c.name), 'laut Rechnung'], months.map(m => [m, ...carriers.map(c => nf(d.byMonth.find(r => r.month === m && r.carrier === c.id)?.cost || 0)), nf(d.byMonth.filter(r => r.month === m).reduce((a, r) => a + (r.invoiced || 0), 0))]))) : null,
       h('div.panel', h('div.panel-h', h('h2', 'Je Frachtführer und Produkt')), h('div.panel-b.tight', d.byCarrier.length ? h('table.list', h('thead', h('tr', ['Produkt', 'Sendungen', 'Packstücke', 'Gewicht kg', 'Kosten', 'Ø je Packstück', 'laut Rechnung', 'Differenz'].map(x => h('th', x)))),

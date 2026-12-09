@@ -1,5 +1,6 @@
 // DHL Paket – Parcel DE Shipping API v2 (Post & Paket Deutschland)
 // Doku: https://developer.dhl.com/api-reference/parcel-de-shipping-post-parcel-germany-v2
+import { TRANSFER_FIELDS } from '../transfer-fields.js';
 import { carrierFetch, CarrierError } from '../http.js';
 import { toIso3, needsCustoms, EU } from '../../../shared/countries.js';
 import { cut } from '../../../shared/address.js';
@@ -91,6 +92,8 @@ export const ACCOUNT_FIELDS = [
   { key: 'mustEncode', label: 'Nur leitcodierbare Adressen akzeptieren', type: 'checkbox', default: false },
   { key: 'trackingApiKey', label: 'API-Key „Shipment Tracking – Unified“ (leer = wie oben)', type: 'password', secret: true, group: 'Sendungsstatus (POD)' },
   { key: 'trackingDailyLimit', label: 'Abfragen je Tag (Kontingent laut developer.dhl.com)', type: 'text', default: '250', pattern: '^\\d+$', group: 'Sendungsstatus (POD)' },
+  // Offline (in Vorbereitung): Übertragung der Sendungsdaten an DHL
+  ...TRANSFER_FIELDS.map(f => ({ ...f, when: { ...f.when, connection: ['offline'] } })),
   { key: 'codAccountHolder', label: 'Nachnahme: Kontoinhaber', type: 'text', group: 'Nachnahme' },
   { key: 'codIban', label: 'Nachnahme: IBAN', type: 'text', group: 'Nachnahme' },
   { key: 'codBic', label: 'Nachnahme: BIC', type: 'text', group: 'Nachnahme' },

@@ -121,9 +121,9 @@ test('FCC: Preisberechnung mit PLZ-Zonen, Kraftstoff je Monat, Mindestpreis', as
   // 4 + 0,5 + 0,1 = 4,6 → Mindestpreis 6 → +10 % = 6,6
   assert.equal(a.total, 6.6);
   const b = rates.calcCost(table, { country: 'DE', postalCode: '10115', parcels: [{ weight: 10 }], shipDate: '2026-12-20' });
-  // Rest: 2 + 0,5*10 = 7 + 0,5 + 0,1 + Saison 0,4 = 8 → +12 % = 8,96
+  // Rest: 2 + 0,5 € je kg über der vorigen Stufe (10 − 5 kg) = 4,5 + 0,5 + 0,1 + Saison 0,4 = 5,5 → Mindestpreis 6 → +12 % = 6,72
   assert.equal(b.zone, 'Rest');
-  assert.equal(b.total, 8.96);
+  assert.equal(b.total, 6.72);
   assert.ok(b.lines.some(l => /Saison/.test(l.label)));
   assert.equal(rates.postalMatch('01-19 80', '80331'), true);
   assert.equal(rates.postalMatch('01-19', '20095'), false);

@@ -1,4 +1,5 @@
 // Einstieg: Anmeldung, Grundgerüst, Navigation
+import { bellButton, refreshAlerts } from './alerts.js';
 import { h, clear, toast, modal } from './dom.js';
 import { get, post, setAuthHandler } from './api.js';
 import { state, loadMeta, setStation, setClient, can } from './state.js';
@@ -98,7 +99,7 @@ function buildShell() {
     h('div.nav-backdrop', { onclick: closeNav }),
     h('header.top', menuBtn, title, h('div.ctx',
       state.meta.clients.length > 1 ? [h('label', 'Mandant'), clientSel] : null,
-      h('label', 'Packplatz'), stationSel, userBtn)),
+      h('label', 'Packplatz'), stationSel, bellButton(), userBtn)),
     main);
   return { root, main, nav, title };
 }
@@ -125,7 +126,7 @@ async function boot() {
   await loadMeta();
   shell = buildShell();
   clear(document.getElementById('app'), shell.root);
-  window.onhashchange = route;
+  window.onhashchange = () => { route(); refreshAlerts(); };
   await route();
 }
 

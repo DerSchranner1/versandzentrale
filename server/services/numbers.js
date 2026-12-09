@@ -3,6 +3,10 @@ import { q, tx } from '../db.js';
 import { HttpError } from '../http.js';
 import { log } from '../log.js';
 
+// Warnungen (Glocke/E-Mail) werden von außen angehängt, um Kreisabhängigkeiten zu vermeiden
+let rangeHook = null;
+export function onRangeLow(fn) { rangeHook = fn; }
+
 export function listRanges(accountId) {
   return q.all('SELECT * FROM number_ranges WHERE (:a IS NULL OR carrier_account_id = :a) ORDER BY carrier_account_id, id', { a: accountId ?? null })
     .map(r => ({ ...r, remaining: Math.max(0, r.range_end - r.next_value + 1), active: !!r.active }));
@@ -33,6 +37,7 @@ export function nextNumber(accountId, name) {
     if (remaining <= r.warn_remaining && (!r.warned_at || remaining % 100 === 0)) {
       q.run("UPDATE number_ranges SET warned_at = datetime('now') WHERE id = ?", r.id);
       log.warn('nummernkreis', `Nummernkreis „${r.name}“ (Konto ${accountId}) fast verbraucht: noch ${remaining} Nummern`, { rangeId: r.id });
+      rangeHook?.();
     }
     return { prefix: r.prefix, value: r.next_value, padded: String(r.next_value).padStart(r.digits, '0'), rangeId: r.id };
   });

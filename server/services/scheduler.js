@@ -7,6 +7,8 @@ import { sendPendingTransfers } from './transfers.js';
 import { pollTracking } from './tracking.js';
 import { purgeLogs, log } from '../log.js';
 import { today, nowHm } from '../util.js';
+import { runAlertChecks, checkRangeAlerts } from './alerts-checks.js';
+import { onRangeLow } from './numbers.js';
 
 const timers = [];
 
@@ -49,6 +51,10 @@ export function startScheduler() {
   // POD: Sendungsstatus fälliger Sendungen abfragen
   timers.push(setInterval(safe(() => pollTracking()), 300_000));
   timers.push(setInterval(safe(dailyPurge), 3600_000));
+  // Warnungen: Nummernkreise sofort beim Unterschreiten, sonst stündlich prüfen (Routendatenbank, Kreise)
+  onRangeLow(() => { try { checkRangeAlerts(); } catch (e) { log.error('warnung', e.message); } });
+  timers.push(setInterval(safe(runAlertChecks), 3600_000));
+  setTimeout(safe(runAlertChecks), 3_000).unref();
   setTimeout(safe(dailyPurge), 5_000).unref();
   timers.forEach(t => t.unref());
 }

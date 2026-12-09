@@ -162,6 +162,41 @@ table.grid-input input, table.grid-input select { height: 28px; }
 .msg.info { background: var(--accent-soft); color: var(--accent); }
 .msg b { font-weight: 650; }
 
+/* Warnungen --------------------------------------------------------------- */
+.bell { position: relative; width: 38px; padding: 0; justify-content: center; }
+.bell .badge { position: absolute; top: 3px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; font-size: 10.5px; font-weight: 700; line-height: 16px; text-align: center; color: #fff; background: var(--warn); }
+.bell .badge.err { background: var(--err); }
+.bell .badge.empty { display: none; }
+.alert-item { border: 1px solid var(--line); border-left-width: 4px; border-radius: 6px; padding: 9px 11px; background: var(--panel); }
+.alert-item.err { border-left-color: var(--err); }
+.alert-item.warn { border-left-color: var(--warn); }
+.alert-item.info { border-left-color: var(--accent); }
+.steps { list-style: none; margin: 0; padding: 0; }
+.steps li { display: flex; gap: 8px; padding: 4px 0; border-bottom: 1px solid #eef0ec; font-size: 13px; }
+.steps li .i { flex: none; width: 18px; font-weight: 700; }
+.steps li.ok .i { color: var(--ok); }
+.steps li.bad .i { color: var(--err); }
+.steps li .ms { margin-left: auto; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+
+/* Preislisten ------------------------------------------------------------- */
+.rule { position: relative; border: 1px solid var(--line); border-radius: 8px; padding: 10px 44px 10px 12px; margin-bottom: 8px; background: var(--panel-2); }
+.rule .grid { gap: 8px 10px; align-items: end; }
+.rule-tools { position: absolute; top: 6px; right: 4px; display: flex; flex-direction: column; gap: 2px; }
+.rule-tools .btn { width: 32px; padding: 0; justify-content: center; }
+table.list.matrix { width: auto; }
+table.matrix td { padding: 3px 4px; }
+a.btn { text-decoration: none; }
+table.matrix .kg { margin-top: 3px; }
+table.matrix .kg input { height: 24px; font-size: 12px; color: var(--muted); }
+
+/* Stapeldruck: Spaltenerkennung und Hilfe */
+.colmap { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip { display: inline-block; border: 1px solid var(--line); border-radius: 5px; padding: 2px 6px; margin: 2px 4px 2px 0; background: var(--panel-2); white-space: nowrap; }
+details.help > summary { cursor: pointer; list-style: none; }
+details.help > summary::-webkit-details-marker { display: none; }
+details.help > summary h2::before { content: '▸ '; color: var(--muted); }
+details.help[open] > summary h2::before { content: '▾ '; }
+
 /* Versandmaske ------------------------------------------------------------ */
 .ship { display: grid; grid-template-columns: minmax(340px, 1.05fr) minmax(360px, 1.15fr) minmax(320px, .9fr); gap: 12px; align-items: start; }
 .scanbar { display: flex; gap: 10px; align-items: flex-end; padding: 10px 12px; }

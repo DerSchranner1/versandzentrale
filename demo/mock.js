@@ -3,7 +3,9 @@
 // wird angenommen, aber nicht gespeichert.
 import { sampleLabelZpl } from '../server/docs/sample-label.js';
 import { labelModel, layout, labelOrigin, widthMm } from '../server/carriers/dpd/label.js';
-import { calcCost } from '../shared/freight.js';
+import { calcCost, pickTable, checkTable, scaleTable } from '../shared/freight.js';
+import { rowToInput } from '../shared/csv-columns.js';
+import { parseCsv } from '../shared/csv.js';
 import { aztec } from '../shared/aztec.js';
 import { bars } from '../shared/code128.js';
 import { checkPostalCode } from '../shared/countries.js';
@@ -96,8 +98,13 @@ function searchList(qp) {
 
 // --- Preise, Prüfung, Neuanlage --------------------------------------------------------------
 const meta = () => lookup('/meta', new URLSearchParams());
-const rates = () => lookup('/admin/rates', new URLSearchParams()) || [];
-const fuel = () => lookup('/admin/settings', new URLSearchParams())?.fcc?.fuelSurcharges || {};
+// Preislisten: Schnappschuss + in dieser Sitzung angelegte/geänderte (nicht gespeichert)
+const R = { edited: new Map(), deleted: new Set(), fuel: null, nextId: 9001, resolved: new Set() };
+const baseRates = () => lookup('/fcc/rates', new URLSearchParams()) || [];
+const rates = () => [...baseRates().filter(t => !R.deleted.has(t.id)).map(t => R.edited.get(t.id) || t), ...[...R.edited.values()].filter(t => !baseRates().some(b => b.id === t.id))];
+const fuel = () => R.fuel || lookup('/fcc/fuel', new URLSearchParams()) || {};
+const svcLabeler = (carrier) => (code) => meta().carriers.find(c => c.id === carrier)?.services.find(x => x.code === code)?.label.replace(/\s*\(.*\)$/, '') || code;
+const calc = (t, input) => calcCost(t, input, fuel()[t.carrier] || [], { serviceLabel: svcLabeler(t.carrier) });
 const isDpdOffline = (acc) => acc.carrier === 'dpd' && /offline/i.test(acc.name);
 
 function quote(body) {
@@ -113,8 +120,9 @@ function quote(body) {
       if (parcels.some(p => p.weight > prod.maxWeight)) continue;
       if (country !== 'DE' && ['V62KP', 'V01PAK', 'CL_KP', 'HOME_KP', 'E830', 'E10', 'E12', 'E18'].includes(prod.code)) continue;
       if (country === 'DE' && ['V53WPAK', 'V54EPAK', 'V66WPI', 'IE2'].includes(prod.code)) continue;
-      const t = rates().find(x => x.active && x.carrier === acc.carrier && x.product === prod.code);
-      const c = t ? calcCost(t, { country, postalCode: consignee.postalCode, parcels, services: body.services || {}, shipDate: new Date().toLocaleDateString('sv-SE') }, fuel()[acc.carrier] || []) : null;
+      const date = new Date().toLocaleDateString('sv-SE');
+      const t = pickTable(rates(), { carrier: acc.carrier, product: prod.code, accountId: acc.id, clientId: acc.clientId, date });
+      const c = t ? calc(t, { country, postalCode: consignee.postalCode, parcels, services: body.services || {}, shipDate: date, consigneeType: consignee.type }) : null;
       out.push({ accountId: acc.id, accountName: acc.name, carrier: acc.carrier, carrierName: car.name, product: prod.code, productName: prod.name, price: c?.total ?? null, currency: 'EUR', mode: acc.mode, _cost: c });
     }
   }
@@ -277,6 +285,10 @@ async function handle(method, pq, body) {
     if ((m = path.match(/^\/shipments\/(\d+)$/)) && S.details.has(+m[1])) return json(S.details.get(+m[1]));
     if ((m = path.match(/^\/shipments\/(\d+)\/tracking$/)) && S.details.has(+m[1])) return json({ status: null, events: [], pod: [] });
     if ((m = path.match(/^\/documents\/(\d+)\/content$/)) && S.docs.has(+m[1])) return text(S.docs.get(+m[1]));
+    if (path === '/fcc/rates') return json(rates());
+    if ((m = path.match(/^\/fcc\/rates\/(\d+)$/))) { const t = rates().find(x => x.id === +m[1]); return t ? json(t) : notInDemo(); }
+    if (path === '/fcc/fuel') return json(fuel());
+    if (path === '/alerts') return json((lookup('/alerts', qp) || []).filter(a => !R.resolved.has(a.id)));
     const r = lookup(path, qp);
     if (r === undefined) return notInDemo();
     if (r && r.__text !== undefined) return text(r.__text, r.__type);
@@ -300,7 +312,62 @@ async function handle(method, pq, body) {
   if (path === '/scale/read') { const w = Math.round((0.4 + Math.random() * 6) * 1000) / 1000; return json({ weight: w, raw: `ST,GS,+  ${w.toFixed(3)}kg` }); }
   if (path === '/dayclose') { demoNotice(); return json({ results: (body?.accountIds || []).map(id => ({ accountId: id, ok: false, error: 'Demo: Tagesabschluss wird nicht ausgeführt' })) }); }
   if ((m = path.match(/^\/loads\/(\d+)\/scan$/))) return json({ result: { ok: true, level: 'ok', message: `${body?.code || ''}: verladen (Demo)` }, load: lookup(`/loads/${m[1]}`, qp) });
-  if (path === '/batch/preview' || path === '/batch/ship') return json({ error: 'Stapeldruck ist in der Demo nicht enthalten' }, 400);
+  if (path === '/batch/preview') {
+    const rows = parseCsv(body?.csv || '');
+    if (!rows.length) return json({ error: 'Keine Datenzeilen gefunden – erste Zeile muss die Spaltennamen enthalten' }, 400);
+    return json({ columns: Object.keys(rows[0]), rows: rows.slice(0, 2000).map(x => ({ raw: x, input: rowToInput(x) })) });
+  }
+  if (path === '/batch/ship') return json({ error: 'Demo: Es werden keine Etiketten erzeugt – Vorschau und Prüfung funktionieren aber wie im echten Betrieb.' }, 400);
+  // Preislisten: Prüfung und Probe rechnen wie auf dem Server, Speichern nur für diese Sitzung
+  if (path === '/fcc/rates/test') { const t = body?.table || {}; const c = checkTable(t); const input = body?.input || {}; return json({ result: calc(t, { ...input, parcels: (input.parcels || [{}]).map(p => ({ ...p, weight: Number(String(p.weight ?? 0).replace(',', '.')) || 0 })) }), ...c }); }
+  if ((path === '/fcc/rates' && method === 'POST') || ((m = path.match(/^\/fcc\/rates\/(\d+)$/)) && method === 'PUT')) {
+    const c = checkTable(body || {});
+    if (c.errors.length) return json({ error: c.errors.slice(0, 5).join(' · ') }, 400);
+    const id = m ? +m[1] : R.nextId++;
+    const t = { ...body, id, updatedAt: new Date().toISOString().replace('T', ' ').slice(0, 19), updatedBy: 'admin' };
+    R.edited.set(id, t); demoNotice();
+    return json({ ...t, warnings: c.warnings });
+  }
+  if ((m = path.match(/^\/fcc\/rates\/(\d+)$/)) && method === 'DELETE') { R.deleted.add(+m[1]); R.edited.delete(+m[1]); demoNotice(); return json({ ok: true }); }
+  if ((m = path.match(/^\/fcc\/rates\/(\d+)\/copy$/))) {
+    const src = rates().find(x => x.id === +m[1]);
+    if (!src) return notInDemo();
+    const t = { ...(body?.percent ? scaleTable(src, body.percent, { surcharges: body.surcharges !== false }) : structuredClone(src)), id: R.nextId++, name: body?.name || `${src.name} (Kopie)`, validFrom: body?.validFrom || src.validFrom, validTo: null, active: true };
+    R.edited.set(t.id, t);
+    if (body?.endPrevious && body.validFrom) { const d = new Date(`${body.validFrom}T12:00:00Z`); d.setUTCDate(d.getUTCDate() - 1); R.edited.set(src.id, { ...src, validTo: d.toISOString().slice(0, 10) }); }
+    demoNotice();
+    return json(t);
+  }
+  if (path === '/fcc/fuel' && method === 'PUT') { R.fuel = body || {}; demoNotice(); return json(R.fuel); }
+  if (path === '/fcc/recalculate') {
+    const rows = S.shipments.filter(x => x.status !== 'cancelled' && x.ship_date >= body?.from && x.ship_date <= body?.to && (!body?.carrier || x.carrier === body.carrier));
+    const sum = Math.round(rows.reduce((a, x) => a + (x.cost || 0), 0) * 100) / 100;
+    if (!body?.dryRun) demoNotice();
+    return json({ checked: rows.length, changed: 0, withoutRate: rows.filter(x => x.cost == null).length, before: sum, after: sum, difference: 0, dryRun: !!body?.dryRun });
+  }
+  if ((m = path.match(/^\/alerts\/(\d+)\/resolve$/))) { R.resolved.add(+m[1]); return json({ ok: true }); }
+  if (/^\/admin\/(accounts\/\d+\/)?transfer-test$/.test(path)) {
+    const host = body?.config?.sftpHost || 'edi.depot0163.example';
+    await new Promise(r => setTimeout(r, 900));
+    if (!/\.example$/.test(host)) {
+      const user = body?.config?.sftpUser || 'mustermann01';
+      return json({ ok: true, ms: 412, hostKey: { type: 'ssh-ed25519', fingerprint: 'SHA256:Demo0nly8x5Qm2LkT7vR1cW9pZ4eH6jN3sA0bYfU5gE', known: false, matches: null }, steps: [
+        { id: 'dns', ok: true, text: `${host} → 203.0.113.25`, ms: 9 },
+        { id: 'tcp', ok: true, text: 'Port 22 erreichbar (203.0.113.25) – Firewall lässt die Verbindung durch', ms: 31 },
+        { id: 'banner', ok: true, text: 'SSH-Server meldet sich: SSH-2.0-OpenSSH_9.6', ms: 28 },
+        { id: 'kex', ok: true, text: 'Verschlüsselung ausgehandelt: aes128-gcm@openssh.com, Schlüsseltausch curve25519-sha256', ms: 64 },
+        { id: 'auth', ok: true, text: `Anmeldung als ${user} erfolgreich (Passwort)`, ms: 182 },
+        { id: 'sftp', ok: true, text: 'SFTP verfügbar', ms: 22 },
+        { id: 'dir', ok: true, text: `Zielverzeichnis ${body?.config?.sftpDirectory || '/in'}: 0 Einträge`, ms: 41 },
+        ...(body?.writeTest ? [{ id: 'write', ok: true, text: 'Testdatei geschrieben und wieder gelöscht', ms: 35 }] : []),
+        { id: 'hostkey', ok: true, text: 'Neuer Server-Fingerabdruck – mit den Angaben des Frachtführers vergleichen und übernehmen', ms: 0 },
+        { id: 'demo', ok: true, text: 'Demo: simulierter Ablauf – es wurde keine echte Verbindung aufgebaut.', ms: 0 }] });
+    }
+    return json({ ok: false, ms: 20012, hostKey: null, steps: [
+      { id: 'dns', ok: true, text: `${host} → 203.0.113.25`, ms: 12 },
+      { id: 'tcp', ok: false, text: `Keine Verbindung zu ${host}:22 innerhalb von 20 s – vermutlich blockiert die Firewall ausgehend Port 22 (oder Servername/Port falsch)`, ms: 20000 },
+      { id: 'demo', ok: true, text: 'Demo: So sieht es aus, wenn die Firewall Port 22 sperrt. Tipp: anderen Servernamen eintragen (z. B. sftp.test.de) und erneut testen – dann zeigt die Demo einen erfolgreichen Ablauf.', ms: 0 }] });
+  }
   if (/^\/admin\/(accounts|printers|interfaces)\/\d+\/test$/.test(path)) return json({ ok: true, message: 'Demo: Verbindung wird nicht wirklich geprüft' });
   if (/^\/admin\/printers\/\d+\/test$/.test(path)) return json({ print: [{ status: 'done' }] });
   demoNotice();

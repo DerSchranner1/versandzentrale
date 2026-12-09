@@ -11,14 +11,15 @@ import { getCarrier, impl } from '../carriers/index.js';
 import { listClients, clientRow, listAccounts, saveAccount, loadAccount, stationRow } from '../services/masterdata.js';
 import { ctxFor } from '../services/shipments.js';
 import { testPrinter } from '../services/printing.js';
-import { listRates, rateRow } from '../services/rates.js';
+import { listRates, saveRate } from '../services/rates.js';
 import { getMailSettings, saveMailSettings, sendMail } from '../services/mail.js';
 import { hasPdftoppm } from '../docs/zpl.js';
 import { audit } from '../log.js';
 import { str } from '../util.js';
 import { listRanges, saveRange } from '../services/numbers.js';
 import { importRouting, routingInfo } from '../carriers/dpd/routing.js';
-import { listTransfers, getTransfer, sendTransfer } from '../services/transfers.js';
+import { listTransfers, getTransfer, sendTransfer, testSftp, sendPendingTransfers } from '../services/transfers.js';
+import { alertSettings, testAlertMail, checkRangeAlerts } from '../services/alerts-checks.js';
 import * as ifc from '../services/interfaces.js';
 
 const A = { role: 'admin' };
@@ -50,7 +51,25 @@ export function registerAdmin(r) {
   // --- Frachtführer-Konten ------------------------------------------------------
   r.get('/api/v1/admin/accounts', A, () => listAccounts());
   r.post('/api/v1/admin/accounts', A, ({ user, body }) => { const id = saveAccount(body); audit(user, 'konto.anlegen', 'account', id, { carrier: body.carrier, mode: body.mode, name: body.name }); return listAccounts().find(a => a.id === id); });
-  r.put('/api/v1/admin/accounts/:id', A, ({ user, params, body }) => { saveAccount(body, +params.id); audit(user, 'konto.aendern', 'account', params.id, { mode: body.mode, name: body.name }); return listAccounts().find(a => a.id === +params.id); });
+  r.put('/api/v1/admin/accounts/:id', A, ({ user, params, body }) => {
+    saveAccount(body, +params.id);
+    audit(user, 'konto.aendern', 'account', params.id, { mode: body.mode, name: body.name });
+    // Zugangsdaten geändert → fehlgeschlagene Übertragungen gleich neu versuchen
+    if (q.run("UPDATE transfers SET status = 'pending', attempts = 0, message = NULL, next_attempt_at = NULL WHERE carrier_account_id = ? AND status = 'error'", +params.id).changes) sendPendingTransfers().catch(() => {});
+    return listAccounts().find(a => a.id === +params.id);
+  });
+  // SFTP-Verbindungstest mit gespeicherten und/oder noch nicht gespeicherten Formularwerten
+  const sftpTest = async (user, id, body) => {
+    const acc = id ? loadAccount(id) : null;
+    const given = Object.fromEntries(Object.entries(body.config || {}).filter(([, v]) => v !== '' && v !== undefined && v !== null));
+    const cfg = { ...(acc?.config || {}), ...(acc?.secrets || {}), ...given };
+    if (body.ignoreHostKey) delete cfg.sftpHostKey;
+    const r = await testSftp(cfg, { writeTest: !!body.writeTest });
+    audit(user, 'sftp.test', 'account', id || null, { host: cfg.sftpHost, ok: r.ok });
+    return r;
+  };
+  r.post('/api/v1/admin/accounts/:id/transfer-test', A, ({ user, params, body }) => sftpTest(user, +params.id, body || {}));
+  r.post('/api/v1/admin/transfer-test', A, ({ user, body }) => sftpTest(user, null, body || {}));
   r.delete('/api/v1/admin/accounts/:id', A, ({ user, params }) => {
     if (q.get("SELECT 1 FROM shipments WHERE carrier_account_id = ? AND status = 'created' LIMIT 1", +params.id)) throw badRequest('Es gibt noch offene Sendungen – erst Tagesabschluss machen oder Konto deaktivieren');
     q.run('UPDATE carrier_accounts SET active = 0 WHERE id = ?', +params.id);
@@ -136,16 +155,10 @@ export function registerAdmin(r) {
   r.delete('/api/v1/admin/agents/:id', A, ({ user, params }) => { q.run('UPDATE print_agents SET active = 0 WHERE id = ?', +params.id); audit(user, 'agent.sperren', 'agent', params.id); return { ok: true }; });
 
   // --- Frachtkosten -------------------------------------------------------------
+  // (ältere Pfade – die Pflege liegt unter /api/v1/fcc/rates)
   r.get('/api/v1/admin/rates', A, () => listRates());
-  const rateData = (b) => {
-    getCarrier(b.carrier);
-    if (!str(b.product) || !str(b.name)) throw badRequest('Produkt und Name sind Pflicht');
-    const zones = (b.zones || []).filter(z => str(z.name));
-    const prices = (b.prices || []).filter(p => p.zone && Number(p.maxWeight) > 0).map(p => ({ zone: p.zone, maxWeight: Number(p.maxWeight), price: Number(p.price) || 0 }));
-    return { carrier: b.carrier, product: b.product, name: str(b.name, 100), zones, prices, surcharges: b.surcharges || {}, currency: str(b.currency) || 'EUR', active: b.active !== false };
-  };
-  r.post('/api/v1/admin/rates', A, ({ user, body }) => { const id = q.insert('rate_tables', rateData(body)); audit(user, 'frachtkosten.anlegen', 'rate', id); return rateRow(q.get('SELECT * FROM rate_tables WHERE id = ?', id)); });
-  r.put('/api/v1/admin/rates/:id', A, ({ user, params, body }) => { q.update('rate_tables', +params.id, { ...rateData(body), updated_at: new Date().toISOString().replace('T', ' ').slice(0, 19) }); audit(user, 'frachtkosten.aendern', 'rate', params.id); return rateRow(q.get('SELECT * FROM rate_tables WHERE id = ?', +params.id)); });
+  r.post('/api/v1/admin/rates', A, ({ user, body }) => { const t = saveRate(body, user); audit(user, 'frachtkosten.anlegen', 'rate', t.id); return t; });
+  r.put('/api/v1/admin/rates/:id', A, ({ user, params, body }) => { const t = saveRate(body, user, +params.id); audit(user, 'frachtkosten.aendern', 'rate', params.id); return t; });
   r.delete('/api/v1/admin/rates/:id', A, ({ user, params }) => { q.run('DELETE FROM rate_tables WHERE id = ?', +params.id); audit(user, 'frachtkosten.loeschen', 'rate', params.id); return { ok: true }; });
 
   // --- Einstellungen ------------------------------------------------------------
@@ -158,6 +171,7 @@ export function registerAdmin(r) {
       mail: { ...mail, passwordSet },
       pod: { enabled: getSetting('podEnabled', true), intervalHours: getSetting('podIntervalHours', 3), firstCheckHours: getSetting('podFirstCheckHours', 2), maxDays: getSetting('podMaxDays', 30), batch: getSetting('podBatch', 50) },
       fcc: { tolerance: getSetting('fccTolerance', { abs: 0.05, percent: 1 }), fuelSurcharges: getSetting('fuelSurcharges', {}) },
+      alerts: alertSettings(),
     };
   });
   r.put('/api/v1/admin/settings', A, ({ user, body }) => {
@@ -173,6 +187,12 @@ export function registerAdmin(r) {
       setSetting('hotfolder', hf);
     }
     if (body.mail) saveMailSettings(body.mail);
+    if (body.alerts) {
+      const to = String(body.alerts.mailTo || '').split(/[\s,;]+/).filter(Boolean);
+      const bad = to.find(x => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
+      if (bad) throw badRequest(`E-Mail-Adresse „${bad}“ prüfen`);
+      setSetting('alerts', { mailTo: to.join(', '), mailLevel: ['warn', 'error'].includes(body.alerts.mailLevel) ? body.alerts.mailLevel : 'warn', remindHours: Math.min(168, Math.max(1, Number(body.alerts.remindHours) || 24)) });
+    }
     if (body.pod) {
       setSetting('podEnabled', body.pod.enabled !== false);
       setSetting('podIntervalHours', Math.min(48, Math.max(0.25, Number(body.pod.intervalHours) || 3)));
@@ -194,6 +214,12 @@ export function registerAdmin(r) {
     audit(user, 'einstellungen.aendern', 'settings', null, Object.keys(body));
     return { ok: true };
   });
+  r.post('/api/v1/admin/alerts/test-mail', A, async ({ body }) => {
+    const to = str(body.to) || alertSettings().mailTo;
+    if (!to) return { ok: false, message: 'Empfänger fehlt' };
+    try { await testAlertMail(to); return { ok: true, message: `Testmail an ${to} versendet` }; }
+    catch (e) { return { ok: false, message: e.message }; }
+  });
   r.post('/api/v1/admin/mail/test', A, async ({ body }) => {
     if (!str(body.to)) throw badRequest('Empfänger fehlt');
     try { await sendMail({ to: body.to, subject: 'Testnachricht versandzentrale', text: 'Der E-Mail-Versand funktioniert.' }); return { ok: true, message: 'Testmail versendet' }; }
@@ -202,8 +228,8 @@ export function registerAdmin(r) {
 
   // --- Offline-Betrieb: Nummernkreise, DPD-Routendatenbank, Datenübertragungen ------
   r.get('/api/v1/admin/number-ranges', A, ({ query }) => listRanges(query.accountId ? +query.accountId : null));
-  r.post('/api/v1/admin/number-ranges', A, ({ user, body }) => { const id = saveRange(body); audit(user, 'nummernkreis.anlegen', 'number_range', id, body); return { id }; });
-  r.put('/api/v1/admin/number-ranges/:id', A, ({ user, params, body }) => { saveRange(body, +params.id); audit(user, 'nummernkreis.aendern', 'number_range', params.id, body); return { ok: true }; });
+  r.post('/api/v1/admin/number-ranges', A, ({ user, body }) => { const id = saveRange(body); audit(user, 'nummernkreis.anlegen', 'number_range', id, body); checkRangeAlerts(); return { id }; });
+  r.put('/api/v1/admin/number-ranges/:id', A, ({ user, params, body }) => { saveRange(body, +params.id); audit(user, 'nummernkreis.aendern', 'number_range', params.id, body); checkRangeAlerts(); return { ok: true }; });
   r.delete('/api/v1/admin/number-ranges/:id', A, ({ user, params }) => { q.run('UPDATE number_ranges SET active = 0 WHERE id = ?', +params.id); audit(user, 'nummernkreis.deaktivieren', 'number_range', params.id); return { ok: true }; });
   r.get('/api/v1/admin/dpd/routing', A, () => routingInfo() || { missing: true });
   r.post('/api/v1/admin/dpd/routing', A, ({ user, body }) => {

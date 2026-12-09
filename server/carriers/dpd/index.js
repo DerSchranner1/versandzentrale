@@ -2,6 +2,7 @@
 //  • online:  DPD Web Services (LoginService 2.0 + ShipmentService 4.4), Etiketten kommen von DPD
 //  • offline: eigene Etiketten nach DPD-Paketscheinspezifikation (Routendatenbank, Nummernkreis von DPD),
 //             Sendungsdaten beim Tagesabschluss als MPSEXPDATA-Datei an das Depot
+import { TRANSFER_FIELDS } from '../transfer-fields.js';
 import { CarrierError } from '../http.js';
 import { needsCustoms } from '../../../shared/countries.js';
 import { storeOrders, getAuth, getTrackingData, toXml, tag, tags } from './soap.js';
@@ -47,9 +48,7 @@ export const ACCOUNT_FIELDS = [
   { key: 'serviceCode_HOME_COD', label: 'Servicecode Home + Nachnahme', type: 'text', default: '', pattern: '^\\d{3}$', group: 'Offline-Etiketten' },
   { key: 'predictRule', label: 'Predict: Regelcode im MSG-Satz', type: 'text', default: '904', group: 'Offline-Etiketten' },
   { key: 'logoZpl', label: 'DPD-Logo als ZPL-Grafik (^GFA…, von DPD)', type: 'text', group: 'Offline-Etiketten' },
-  { key: 'transferMode', label: 'Datenübertragung', type: 'select', options: [['none', 'manuell (Datei im Tagesabschluss herunterladen)'], ['directory', 'in Verzeichnis schreiben (z. B. für FTP-Client)'], ['command', 'Befehl ausführen (sftp, WinSCP …)']], default: 'none', group: 'Datenübertragung (offline)' },
-  { key: 'transferDirectory', label: 'Verzeichnis', type: 'text', group: 'Datenübertragung (offline)' },
-  { key: 'transferCommand', label: 'Befehl ({file} = Datei, {sem} = Semaphor-Datei, {name} = Dateiname)', type: 'text', placeholder: 'winscp.com /command "open sftp://user@host/" "put {file}" "put {sem}" "exit"', group: 'Datenübertragung (offline)' },
+  ...TRANSFER_FIELDS,
   { key: 'codAccountHolder', label: 'Kontoinhaber', type: 'text', group: 'Nachnahme (offline)' },
   { key: 'codBankName', label: 'Bank', type: 'text', group: 'Nachnahme (offline)' },
   { key: 'codIban', label: 'IBAN', type: 'text', group: 'Nachnahme (offline)' },

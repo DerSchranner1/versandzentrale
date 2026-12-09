@@ -178,8 +178,8 @@ function labelPrinterFor(s, input) {
 }
 
 function costOf(s) {
-  const t = tableFor(s.account.carrier, s.product);
-  return t ? calcCost(t, { country: s.consignee.country, postalCode: s.consignee.postalCode, parcels: s.parcels, services: s.services, shipDate: s.shipDate }) : null;
+  const t = tableFor(s.account.carrier, s.product, { accountId: s.account.id, clientId: s.clientId, date: s.shipDate });
+  return t ? calcCost(t, { country: s.consignee.country, postalCode: s.consignee.postalCode, parcels: s.parcels, services: s.services, shipDate: s.shipDate, consigneeType: s.consignee.type }) : null;
 }
 const priceOf = (s) => costOf(s)?.total ?? null;
 

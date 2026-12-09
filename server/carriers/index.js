@@ -28,7 +28,8 @@ export function carrierInfo() {
   return CARRIERS.map(c => ({
     id: c.id, name: c.name, color: c.color,
     products: c.products, services: c.services,
-    accountFields: c.accountFields.map(({ key, label, type, options, default: def, help, required, pattern, placeholder, group, secret }) => ({ key, label, type, options, default: def, help, required, pattern, placeholder, group, secret: !!secret })),
+    accountFields: c.accountFields.map(({ key, label, type, options, default: def, help, required, pattern, placeholder, group, secret, when }) => ({ key, label, type, options, default: def, help, required, pattern, placeholder, group, secret: !!secret, when })),
+    transfer: c.accountFields.some(f => f.key === 'transferMode'),
     consigneeTypes: c.consigneeTypes, customsFields: c.customsFields,
   }));
 }
