@@ -90,9 +90,13 @@ function buildShell() {
         h('button.btn.danger', { onclick: async () => { await post('/auth/logout').catch(() => {}); location.hash = ''; location.reload(); } }, 'Abmelden'))));
   } }, `👤 ${state.user.username}`);
   const main = h('main.main');
+  const closeNav = () => root.classList.remove('nav-open');
+  const menuBtn = h('button.btn.ghost.menu-btn', { type: 'button', 'aria-label': 'Menü', onclick: () => root.classList.toggle('nav-open') }, '☰');
+  nav.addEventListener('click', (e) => { if (e.target.closest('a')) closeNav(); });
   const root = h('div.shell',
     h('aside.side', h('div.logo', { html: LOGO + '<span>versandzentrale</span>' }), nav, h('div.foot', `Version ${state.meta.version}`)),
-    h('header.top', title, h('div.ctx',
+    h('div.nav-backdrop', { onclick: closeNav }),
+    h('header.top', menuBtn, title, h('div.ctx',
       state.meta.clients.length > 1 ? [h('label', 'Mandant'), clientSel] : null,
       h('label', 'Packplatz'), stationSel, userBtn)),
     main);

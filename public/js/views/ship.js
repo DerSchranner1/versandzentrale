@@ -481,6 +481,8 @@ export function render(root) {
   async function showPreview(box, doc) {
     if (!doc) { clear(box, h('span.muted', 'Kein Etikett gespeichert')); return; }
     const url = `/api/v1/documents/${doc.id}/content`;
+    const img = window.vzDemo?.docImage?.(doc.id);   // Demo-Version: vorgerenderte Vorschau
+    if (img) { clear(box, h('img', { src: img, alt: 'Etikett', style: { maxWidth: '100%' } })); return; }
     if (doc.format === 'PDF') { clear(box, h('iframe', { src: url, title: 'Etikett' })); return; }
     if (doc.format === 'PNG') { clear(box, h('img', { src: url, style: { maxWidth: '100%' } })); return; }
     try {

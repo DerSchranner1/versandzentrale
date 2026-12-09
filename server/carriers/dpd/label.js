@@ -6,7 +6,7 @@ import { PdfDoc, textWidthMm } from '../../docs/pdf.js';
 import { fd, fdHex, dotsPerMm } from '../../docs/zpl.js';
 import { aztec } from '../../../shared/aztec.js';
 import { bars } from '../../../shared/code128.js';
-import { mod3736 } from '../../services/numbers.js';
+import { mod3736 } from '../../../shared/checkdigits.js';
 import { countryName } from '../../../shared/countries.js';
 
 const W = 105, H = 148;

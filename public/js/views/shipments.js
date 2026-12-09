@@ -82,6 +82,8 @@ async function detail(root, id) {
   const preview = h('div.preview', h('span.muted', 'Dokument anklicken für Vorschau'));
   const showDoc = async (d) => {
     const url = `/api/v1/documents/${d.id}/content`;
+    const img = window.vzDemo?.docImage?.(d.id);   // Demo-Version: vorgerenderte Vorschau
+    if (img) { clear(preview, h('img', { src: img, alt: 'Dokument', style: { maxWidth: '100%' } })); return; }
     if (d.format === 'PDF') { clear(preview, h('iframe', { src: url })); return; }
     if (d.format === 'PNG') { clear(preview, h('img', { src: url, style: { maxWidth: '100%' } })); return; }
     const zpl = await (await fetch(url)).text();

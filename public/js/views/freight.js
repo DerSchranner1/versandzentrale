@@ -84,7 +84,10 @@ async function invoices(box) {
       const f = e.target.files[0]; if (!f) return;
       filename = f.name;
       const buf = new Uint8Array(await f.arrayBuffer());
-      csv = new TextDecoder(buf[0] === 0xEF ? 'utf-8' : (new TextDecoder('utf-8', { fatal: false }).decode(buf).includes('�') ? 'windows-1252' : 'utf-8')).decode(buf);
+      // UTF-8, sonst (Excel-Export) Windows-1252
+      let enc = 'utf-8';
+      try { new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { enc = 'windows-1252'; }
+      csv = new TextDecoder(enc).decode(buf);
       try {
         const r = await post('/fcc/invoices/columns', { csv });
         const sel = (field, label) => h('label.field', h('span', label), h('select', { onchange: (ev) => { mapping[field] = ev.target.value; } },

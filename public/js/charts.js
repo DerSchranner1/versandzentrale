@@ -44,8 +44,11 @@ function niceMax(v) {
 const fmtTick = (n) => n >= 10000 ? `${Math.round(n / 1000)} Tsd.` : n.toLocaleString('de-DE');
 
 /** Gestapelte Säulen: categories[], series [{ name, values[] }] */
+const narrow = () => typeof window !== 'undefined' && !!window.matchMedia?.('(max-width: 760px)').matches;
+
 export function columnChart({ categories, series, format = (v) => v.toLocaleString('de-DE'), height = 220, width = 640, integer = true }) {
-  const W = width, H = height, L = 40, B = 24, T = 10, R = 8;
+  // Am Handy schmaler zeichnen, damit Beschriftungen lesbar bleiben
+  const W = narrow() ? 380 : width, H = narrow() ? Math.min(height, 210) : height, L = 40, B = 24, T = 10, R = 8;
   const totals = categories.map((_, i) => series.reduce((a, sr) => a + (sr.values[i] || 0), 0));
   let max = niceMax(Math.max(...totals, 1));
   if (integer && max < 4) max = 4;
@@ -87,7 +90,7 @@ export function columnChart({ categories, series, format = (v) => v.toLocaleStri
 
 /** Horizontale Balken für Rangfolgen: items [{ label, value }] */
 export function barList({ items, format = (v) => v.toLocaleString('de-DE'), color = SERIES[0], labelWidth = 150 }) {
-  const W = 640, rowH = 26, L = labelWidth, R = 64;
+  const W = narrow() ? 400 : 640, rowH = 26, L = narrow() ? Math.min(labelWidth, 150) : labelWidth, R = 64;
   const H = Math.max(rowH, items.length * rowH);
   const max = Math.max(...items.map(i => i.value), 1);
   const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img' });

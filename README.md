@@ -87,6 +87,12 @@ npm test
 
 Die Tests laufen gegen nachgebaute DHL-, GLS- und DPD-Schnittstellen und prüfen u. a. DPD-Routing, Barcode/Prüfziffern, Aztec (unabhängig dekodiert) und MPSEXPDATA, Notbetrieb, Waagen (TCP und Druckagent), POD, Rechnungsprüfung, Datenbank-Schnittstelle, Hotfolder und Label-API sowie den Aufbau der Anfragen (Abrechnungsnummer, Ländercodes, Services, Zoll, Druckformate), die Auswertung der Antworten und Fehler, Storno, Tagesabschluss, Rechte, CSRF-Schutz und dass im Kommunikationslog keine Zugangsdaten landen.
 
+## Demo ohne Server
+
+`npm run demo` baut eine Klick-Demo der echten Oberfläche nach `dist/demo/` (eine `index.html` plus `demo-data.json`). Dafür startet `demo/make-data.mjs` einen temporären Server, legt einen Beispiel-Mandanten mit Konten, Druckern, Packplätzen, gut 30 Arbeitstagen Sendungen, Tagesabschlüssen, Zustellstatus, Rechnungen und Schnittstellen an und speichert alle Antworten als Momentaufnahme. `demo/build.mjs` bündelt danach Oberfläche und `demo/mock.js` (beantwortet die API im Browser aus der Momentaufnahme, rechnet Angebote und zeichnet DPD-Etiketten live) zu einer Seite. Nichts wird gespeichert; die Daten verschieben sich wochenweise auf das aktuelle Datum.
+
+Benötigt: `esbuild` (`npm install --no-save esbuild`), für die Etikettenbilder `pdftoppm` (poppler-utils); `sharp` verkleinert die Bilder, ist aber optional. Liegen die Pakete außerhalb des Repos, zeigt `VZ_TOOLS_DIR` auf deren Ordner. Nur die Oberfläche neu bauen: `npm run demo:build`.
+
 ## Stand und Grenzen
 
 - Die Anbindungen sind nach den veröffentlichten Spezifikationen gebaut (DHL Parcel DE Shipping v2 und Shipment Tracking, GLS ShipIT REST, DPD Web Services, DPD-Paketscheinspezifikation, MPSEXPDATA 1.30) und gegen nachgebaute Schnittstellen getestet – **noch nicht gegen die echten Testsysteme**. Erster Schritt im Betrieb: Konten auf *Testumgebung* stellen und Testsendungen machen; Abweichungen zeigt das Kommunikationsprotokoll mit vollständiger Anfrage und Antwort.

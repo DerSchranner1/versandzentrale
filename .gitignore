@@ -7,3 +7,4 @@ hotfolder/
 config.json
 agent/agent-config.json
 .DS_Store
+dist/
