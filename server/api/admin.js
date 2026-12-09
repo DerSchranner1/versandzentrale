@@ -18,8 +18,10 @@ import { audit } from '../log.js';
 import { str } from '../util.js';
 import { listRanges, saveRange } from '../services/numbers.js';
 import { importRouting, routingInfo } from '../carriers/dpd/routing.js';
+import { checkRoutingUpdate, autoSettings, autoState, saveAutoSettings, dpdOfflineInUse, DEFAULT_URL } from '../carriers/dpd/routing-update.js';
 import { listTransfers, getTransfer, sendTransfer, testSftp, sendPendingTransfers } from '../services/transfers.js';
-import { alertSettings, testAlertMail, checkRangeAlerts } from '../services/alerts-checks.js';
+import { alertSettings, testAlertMail, checkRangeAlerts, checkRoutingAlert } from '../services/alerts-checks.js';
+import { resolveAlert } from '../services/alerts.js';
 import * as ifc from '../services/interfaces.js';
 
 const A = { role: 'admin' };
@@ -231,7 +233,12 @@ export function registerAdmin(r) {
   r.post('/api/v1/admin/number-ranges', A, ({ user, body }) => { const id = saveRange(body); audit(user, 'nummernkreis.anlegen', 'number_range', id, body); checkRangeAlerts(); return { id }; });
   r.put('/api/v1/admin/number-ranges/:id', A, ({ user, params, body }) => { saveRange(body, +params.id); audit(user, 'nummernkreis.aendern', 'number_range', params.id, body); checkRangeAlerts(); return { ok: true }; });
   r.delete('/api/v1/admin/number-ranges/:id', A, ({ user, params }) => { q.run('UPDATE number_ranges SET active = 0 WHERE id = ?', +params.id); audit(user, 'nummernkreis.deaktivieren', 'number_range', params.id); return { ok: true }; });
-  r.get('/api/v1/admin/dpd/routing', A, () => routingInfo() || { missing: true });
+  r.get('/api/v1/admin/dpd/routing', A, () => ({ ...(routingInfo() || { missing: true }), auto: { ...autoSettings(), defaultUrl: DEFAULT_URL, state: autoState(), inUse: dpdOfflineInUse() } }));
+  r.put('/api/v1/admin/dpd/routing/auto', A, ({ user, body }) => { try { const s = saveAutoSettings(body || {}); audit(user, 'dpd.routendatenbank.auto', 'settings', null, s); return s; } catch (e) { throw badRequest(e.message); } });
+  r.post('/api/v1/admin/dpd/routing/update', A, async ({ user, body }) => {
+    try { const out = await checkRoutingUpdate({ force: !!body?.force, reason: `manuell (${user.username})` }); audit(user, 'dpd.routendatenbank.pruefen', 'settings', null, { status: out.status, version: out.latest }); return { ok: true, ...out }; }
+    catch (e) { return { ok: false, error: e.message }; }
+  });
   r.post('/api/v1/admin/dpd/routing', A, ({ user, body }) => {
     // entweder eine ZIP-Datei (GeoRouteDB_R….zip) oder einzelne Dateien { ROUTES: base64, … }
     let input;
@@ -240,6 +247,8 @@ export function registerAdmin(r) {
     else throw badRequest('Datei fehlt');
     const info = importRouting(input);
     audit(user, 'dpd.routendatenbank', 'settings', null, info);
+    resolveAlert('dpd-routing-update');
+    checkRoutingAlert();
     return info;
   });
   r.get('/api/v1/admin/transfers', A, ({ query }) => listTransfers({ dayCloseId: query.dayCloseId ? +query.dayCloseId : null, accountId: query.accountId ? +query.accountId : null, limit: Math.min(500, +query.limit || 100) }));

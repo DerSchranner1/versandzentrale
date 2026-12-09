@@ -442,11 +442,33 @@ async function offlineSection(box) {
       offlineSection(clear(box));
     } catch (e) { toast(e.message, 'err', 8000); }
   };
+  // automatische Aktualisierung über den Verteildienst von DPD
+  const auto = info.auto || {};
+  const autoBox = h('div.stack');
+  const autoOn = h('input', { type: 'checkbox', checked: auto.enabled !== false });
+  const autoTime = h('input', { type: 'time', value: auto.time || '05:30', style: { width: '110px' } });
+  const autoOut = h('div');
+  const st = auto.state;
+  const stText = !st ? 'noch nicht geprüft' : st.status === 'current' ? `aktuell (Version ${st.latest})` : st.status === 'updated' ? `aktualisiert auf Version ${st.latest}${st.previous ? ` (vorher ${st.previous})` : ''}` : `Fehler: ${st.message}`;
+  const saveAuto = async () => { try { await put('/admin/dpd/routing/auto', { enabled: autoOn.checked, time: autoTime.value, url: auto.url || '' }); toast('Gespeichert', 'ok'); } catch (e) { toast(e.message, 'err'); } };
+  const runNow = async (force) => {
+    clear(autoOut, h('div.msg.info', 'Frage bei DPD die aktuelle Version ab …'));
+    const r = await post('/admin/dpd/routing/update', { force });
+    if (!r.ok) { clear(autoOut, h('div.msg.err', r.error)); return; }
+    if (r.status === 'current') clear(autoOut, h('div.msg.ok', `Aktuell – bei DPD ist Version ${r.latest} die neueste.`, h('button.btn.sm.ghost', { style: { marginLeft: '8px' }, onclick: () => runNow(true) }, 'trotzdem neu laden')));
+    else { toast(`Routendatenbank ${r.latest} eingespielt`, 'ok', 6000); offlineSection(clear(box)); }
+  };
+  autoBox.append(...[
+    h('div.row.wrap', h('label.check', autoOn, 'automatisch aktualisieren – täglich um'), autoTime, h('button.btn.sm', { onclick: saveAuto }, 'Speichern'), h('button.btn.sm.primary', { onclick: () => runNow(false) }, 'Jetzt prüfen')),
+    h('div.small', { style: { color: st?.status === 'error' ? 'var(--err)' : '' } }, h('span.muted', 'Letzte Prüfung: '), st ? `${dt(st.lastCheck)} – ${stText}` : stText),
+    !auto.inUse ? h('div.small.muted', 'Es gibt kein aktives DPD-Konto mit Anbindung „offline“ – solange wird nicht automatisch geprüft.') : null,
+    h('div.small.muted', `DPD stellt die aktuelle Version ohne Zugangsdaten per HTTPS bereit (${new URL(auto.url || auto.defaultUrl || 'https://esolutions.dpd.com').host}) und empfiehlt eine tägliche Prüfung. Die Firewall muss vom Server aus HTTPS (Port 443) dorthin erlauben. Die alte Version bleibt aktiv, bis die neue vollständig eingelesen ist; bei Fehlern gibt es eine Warnung.`),
+    autoOut].filter(Boolean));
   const routingPanel = h('div.panel', h('div.panel-h', h('h2', 'DPD-Routendatenbank (GeoRouting)')), h('div.panel-b.stack',
     info.missing ? h('div.msg.warn', 'Noch nicht importiert – ohne Routendatenbank druckt DPD offline keine Etiketten.')
-      : h('table.list.compact', h('tbody', [['Version', info.version], ['Gültig bis', h(`span${info.expired ? '.tag.err' : ''}`, info.expiration || '–')], ['Importiert', dt(info.importedAt)], ['Inhalt', `${nf(info.routes, 0)} Routen · ${nf(info.depots, 0)} Depots · ${nf(info.countries, 0)} Länder · ${nf(info.services, 0)} Services`]].map(([k, v]) => h('tr', h('td.muted', k), h('td', v))))),
-    h('div.row.wrap', fileIn, h('button.btn.primary', { onclick: upload }, 'Importieren')),
-    h('div.small.muted', 'Die Routendatenbank gibt es von DPD (Kundenportal bzw. Depot) und wird regelmäßig aktualisiert – nach dem Ablaufdatum bitte die neue Version einspielen.')));
+      : h('table.list.compact', h('tbody', [['Version', info.distVersion && info.distVersion !== info.version ? `${info.version} (DPD-Version ${info.distVersion})` : info.version], ['Gültig bis', h(`span${info.expired ? '.tag.err' : ''}`, String(info.expiration || '–').replace(/^(\d{4})(\d\d)(\d\d)$/, '$3.$2.$1'))], ['Eingespielt', `${dt(info.importedAt)}${info.source ? ` · ${info.source}` : ''}`], ['Inhalt', `${nf(info.routes, 0)} Routen · ${nf(info.depots, 0)} Depots · ${nf(info.countries, 0)} Länder · ${nf(info.services, 0)} Services`]].map(([k, v]) => h('tr', h('td.muted', k), h('td', v))))),
+    autoBox,
+    h('details', h('summary.small', 'Datei von Hand einspielen'), h('div.row.wrap', { style: { marginTop: '6px' } }, fileIn, h('button.btn.primary', { onclick: upload }, 'Importieren')))));
   // Nummernkreise
   const offlineAccs = accs.filter(a => ['dpd', 'dhl'].includes(a.carrier));
   const editRange = (r) => {
@@ -474,7 +496,7 @@ async function offlineSection(box) {
       h('td.small.wrap', t.message || (t.sent_at ? `gesendet ${dt(t.sent_at)}${t.target ? ` → ${t.target}` : ''}` : ''), t.status === 'error' && t.next_attempt_at ? h('div.muted', `${t.attempts}. Versuch · nächster ${dt(t.next_attempt_at)}`) : null),
       h('td.nowrap', h('a.btn.sm', { href: `/api/v1/admin/transfers/${t.id}/content` }, 'Datei'), ' ',
         h('button.btn.sm', { onclick: async () => { const r = await post(`/admin/transfers/${t.id}/send`); toast(r.ok ? 'Übertragen' : r.error, r.ok ? 'ok' : 'err', 6000); offlineSection(clear(box)); } }, 'Senden')))), null,
-    'Offline-Konten erzeugen beim Tagesabschluss die Sendungsdatei (DPD: MPSEXPDATA). Übertragungsart im Frachtführer-Konto einstellen; Fehlversuche werden alle 2 Minuten wiederholt.');
+    'Offline-Konten erzeugen beim Tagesabschluss die Sendungsdatei (DPD: MPSEXPDATA). Übertragungsart im Frachtführer-Konto einstellen (SFTP mit Verbindungstest); Fehlversuche werden mit wachsendem Abstand wiederholt und lösen eine Warnung aus.');
   box.append(alertBanner(a => /^(transfer|range|dpd-routing)/.test(a.key)), routingPanel, rangesPanel, transferPanel);
 }
 

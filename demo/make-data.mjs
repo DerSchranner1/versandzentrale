@@ -290,6 +290,11 @@ q.run("UPDATE carrier_accounts SET config = json_set(config, '$.transferDirector
     alertsSvc.raiseAlert(`transfer:${dpdAcc}`, { level: 'error', title: 'Datenübertragung an DPD fehlgeschlagen (DPD Offline (Simulation))', message: `${last.filename}: Keine Verbindung zu edi.depot0163.example:22 innerhalb von 20 s – vermutlich blockiert die Firewall ausgehend Port 22 (oder Servername/Port falsch). Neuer Versuch in 8 Minuten (Versuch 3 von 10). Ohne Übertragung fehlen dem Frachtführer die Sendungsdaten.`, link: '#/admin/offline' });
   }
   q.run('UPDATE number_ranges SET range_end = next_value + 1499, warn_remaining = 2000 WHERE carrier_account_id = ?', dpdAcc);
+  // Routendatenbank: so, als hätte die tägliche Prüfung heute früh schon stattgefunden
+  const ri = db.getSetting('dpd_routing', {});
+  db.setSetting('dpd_routing', { ...ri, distVersion: '26120701', source: 'automatisch', sourceUrl: 'esolutions.dpd.com' });
+  const t530 = new Date(); t530.setHours(5, 30, 4, 0);
+  db.setSetting('dpdRoutingAutoState', { lastCheck: t530.toISOString(), reason: 'zeitgesteuert', status: 'current', latest: '26120701', installed: '26120701' });
   (await import('../server/services/alerts-checks.js')).checkRangeAlerts();
   await call('PUT', '/admin/settings', { alerts: { mailTo: 'versandleitung@mustermann-versand.example, it@mustermann-versand.example', mailLevel: 'warn', remindHours: 24 } });
 }

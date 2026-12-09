@@ -39,7 +39,7 @@ function toObjects(table, name) {
 /**
  * Importiert die Routendatenbank. files: { DATEINAME: Buffer } oder eine ZIP-Datei (GeoRouteDB_R*.zip).
  */
-export function importRouting(input) {
+export function importRouting(input, extra = {}) {
   let files = input;
   if (Buffer.isBuffer(input)) files = unzip(input);
   const byName = {};
@@ -62,7 +62,7 @@ export function importRouting(input) {
     for (const d of toObjects(t.DEPOTS, 'DEPOTS')) q.run('INSERT OR REPLACE INTO dpd_depots (depot, iata, groups, name1, name2, address1, address2, postcode, city, country, phone, fax, mail, web) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
       d.GeoPostDepotNumber, d.IATALikeCode, d.GroupID, d.Name1, d.Name2, d.Address1, d.Address2, d.PostCode, d.CityName, d['ISO-Alpha2CountryCode'], d.Phone, d.Fax, d.Mail, d.WEB);
   });
-  const info = { version: t.ROUTES.meta.version || '', expiration: t.ROUTES.meta.expiration || '', importedAt: new Date().toISOString(), routes: routes.length, services: t.SERVICE.rows.length, countries: t.COUNTRY.rows.length, depots: t.DEPOTS.rows.length };
+  const info = { version: t.ROUTES.meta.version || '', expiration: t.ROUTES.meta.expiration || '', importedAt: new Date().toISOString(), routes: routes.length, services: t.SERVICE.rows.length, countries: t.COUNTRY.rows.length, depots: t.DEPOTS.rows.length, source: 'Datei', ...extra };
   setSetting('dpd_routing', info);
   return info;
 }

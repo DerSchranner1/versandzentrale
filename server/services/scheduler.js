@@ -9,6 +9,7 @@ import { purgeLogs, log } from '../log.js';
 import { today, nowHm } from '../util.js';
 import { runAlertChecks, checkRangeAlerts } from './alerts-checks.js';
 import { onRangeLow } from './numbers.js';
+import { scheduledRoutingCheck } from '../carriers/dpd/routing-update.js';
 
 const timers = [];
 
@@ -42,6 +43,8 @@ function dailyPurge() {
 export function startScheduler() {
   const safe = (fn) => async () => { try { await fn(); } catch (e) { log.error('scheduler', e.message); } };
   timers.push(setInterval(safe(autoClose), 30_000));
+  // DPD-Routendatenbank: täglich zur eingestellten Uhrzeit auf neue Version prüfen
+  timers.push(setInterval(safe(() => scheduledRoutingCheck(nowHm(), today())), 60_000));
   // Schnittstellen (Datenbank, Hotfolder) – jede mit eigenem Intervall
   try { migrateLegacyHotfolder(); } catch (e) { log.error('scheduler', e.message); }
   timers.push(setInterval(safe(runInterfaces), 5_000));

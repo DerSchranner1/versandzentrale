@@ -198,6 +198,18 @@ details.help > summary h2::before { content: '▸ '; color: var(--muted); }
 details.help[open] > summary h2::before { content: '▾ '; }
 
 /* Versandmaske ------------------------------------------------------------ */
+.pickup-hit { display: flex; align-items: center; gap: 12px; padding: 10px 12px; margin-bottom: 10px; border-radius: 8px; border: 1px solid #b9dccf; background: #eaf6f1; animation: pk-in .25s ease-out; }
+.pickup-hit .pk-icon { flex: none; width: 38px; height: 38px; display: grid; place-items: center; border-radius: 8px; background: #fff; color: var(--ok); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.pickup-hit .pk-icon svg { width: 26px; height: 26px; }
+.pickup-hit > div { flex: 1; min-width: 0; }
+.pickup-hit .small { color: var(--muted); }
+.pickup-hit .need { color: #8a5a00; font-weight: 600; margin-top: 2px; }
+.pickup-hit.todo { border-color: #ecd49a; background: #fdf6e3; }
+.pickup-hit.todo .pk-icon { color: #b07a00; }
+.pickup-hit.warn { border-color: #f0c2bd; background: #fdf0ee; }
+.pickup-hit.warn .pk-icon { color: var(--err); }
+@keyframes pk-in { from { opacity: 0; transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) { .pickup-hit { animation: none; } }
 .ship { display: grid; grid-template-columns: minmax(340px, 1.05fr) minmax(360px, 1.15fr) minmax(320px, .9fr); gap: 12px; align-items: start; }
 .scanbar { display: flex; gap: 10px; align-items: flex-end; padding: 10px 12px; }
 .scanbar .scan { flex: 0 0 340px; }

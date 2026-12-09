@@ -1,7 +1,10 @@
 // Minimaler ZIP-Leser (unkomprimiert und Deflate) – für Routendatenbanken der Frachtführer
 import zlib from 'node:zlib';
 
+const MAX_TOTAL = 600 * 1024 * 1024;   // Schutz vor „ZIP-Bomben“
+
 export function unzip(buf) {
+  let total = 0;
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
     if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
@@ -21,8 +24,10 @@ export function unzip(buf) {
     const data = buf.subarray(start, start + compSize);
     if (!name.endsWith('/')) {
       if (method === 0) files[name] = Buffer.from(data);
-      else if (method === 8) files[name] = zlib.inflateRawSync(data);
+      else if (method === 8) files[name] = zlib.inflateRawSync(data, { maxOutputLength: MAX_TOTAL - total });
       else throw new Error(`ZIP-Kompressionsverfahren ${method} wird nicht unterstützt (${name})`);
+      total += files[name].length;
+      if (total > MAX_TOTAL) throw new Error('ZIP-Inhalt zu groß');
     }
     p += 46 + nameLen + extraLen + commentLen;
   }

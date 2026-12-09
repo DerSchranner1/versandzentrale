@@ -3,7 +3,7 @@ import { h, clear, $, $$, toast, debounce, kg, eur, today, parseNum, carTag, mod
 import { get, post, qs } from '../api.js';
 import { state, station, printer, carrier, accounts, client } from '../state.js';
 import { countryList, needsCustoms, checkPostalCode } from '/shared/countries.js';
-import { splitStreet } from '/shared/address.js';
+import { splitStreet, detectPickupPoint, applyPickupPoint } from '/shared/address.js';
 import { handlePrintResults } from '../print-client.js';
 import { renderZpl } from '../zpl-render.js';
 import { readWeight, scaleSupported } from '../scale.js';
@@ -46,6 +46,10 @@ export function render(root) {
   const carriersAvail = () => [...new Set(myAccounts().map(a => a.carrier))].map(id => carrier(id)).filter(Boolean);
   const curCarrier = () => draft.carrier !== 'auto' ? carrier(draft.carrier) : null;
   const sender = () => client()?.sender || { country: 'DE' };
+  // Adressarten, die gerade möglich sind: beim gewählten Frachtführer bzw. bei „Automatisch“ bei irgendeinem Konto
+  const typesAllowed = () => curCarrier() ? curCarrier().consigneeTypes : [...new Set(carriersAvail().flatMap(c => c.consigneeTypes))];
+  let pickupNote = null;      // zuletzt erkannte Abholstation (für Hinweis + Rückgängig)
+  let detectOff = '';         // nach „Rückgängig“ denselben Text nicht sofort wieder erkennen
 
   // --- Bindung --------------------------------------------------------------
   const onChange = debounce(() => { check(); quote(); }, 450);
@@ -84,7 +88,9 @@ export function render(root) {
         draft.reference = order.reference;
         draft.orderId = order.status === 'open' ? order.id : null;
         if (d.consignee) draft.consignee = { type: 'address', country: 'DE', ...d.consignee };
-        if (draft.consignee.street && !draft.consignee.houseNo) { const sp = splitStreet(draft.consignee.street); if (sp.houseNo) Object.assign(draft.consignee, { street: sp.street, houseNo: sp.houseNo }); }
+        if (draft.consignee.street && !draft.consignee.houseNo && !detectPickupPoint(draft.consignee)) { const sp = splitStreet(draft.consignee.street); if (sp.houseNo) Object.assign(draft.consignee, { street: sp.street, houseNo: sp.houseNo }); }
+        pickupNote = null;
+        autoDetect(false);
         if (d.parcels?.length) draft.parcels = d.parcels.map(p => ({ ...p, weight: p.weight ?? '' }));
         if (d.services) draft.services = d.services;
         if (d.customs) draft.customs = d.customs;
@@ -139,10 +145,10 @@ export function render(root) {
   // --- Empfänger -------------------------------------------------------------
   function renderConsignee() {
     const c = draft.consignee;
-    const allowed = curCarrier() ? curCarrier().consigneeTypes : ADDR_TYPES.map(t => t[0]);
+    const allowed = typesAllowed();
     if (!allowed.includes(c.type)) c.type = 'address';
-    const typeSeg = h('div.seg.addr-type', ADDR_TYPES.filter(([t]) => allowed.includes(t)).map(([t, l]) =>
-      h(`button${c.type === t ? '.on' : ''}`, { type: 'button', onclick: () => { c.type = t; renderConsignee(); onChange(); } }, l)));
+    const typeSeg = allowed.length > 1 ? h('div.seg.addr-type', ADDR_TYPES.filter(([t]) => allowed.includes(t)).map(([t, l]) =>
+      h(`button${c.type === t ? '.on' : ''}`, { type: 'button', title: t === 'address' ? 'Tipp: „Packstation 123“ einfach in die Straße schreiben – wird erkannt' : '', onclick: () => { c.type = t; pickupNote = null; renderConsignee(); onChange(); } }, l))) : null;
 
     const name1 = inp('consignee.name1', { placeholder: 'Name oder Firma – Adressbuch-Suche ab 2 Zeichen' });
     const acList = h('div.ac-list.hidden');
@@ -173,8 +179,10 @@ export function render(root) {
     const country = bind(h('select', COUNTRIES.map(x => h('option', { value: x.code }, `${x.code} – ${x.name}`))), 'consignee.country', { after: () => { renderCustoms(); renderCarrier(); } });
     const plz = inp('consignee.postalCode', { class: 'mono' });
     plz.addEventListener('blur', () => { if (plz.value && !checkPostalCode(draft.consignee.country, plz.value)) plz.classList.add('warnf'); else plz.classList.remove('warnf'); });
-    const street = inp('consignee.street');
+    const street = inp('consignee.street', { placeholder: 'Straße – oder z. B. „Packstation 123“' });
+    street.addEventListener('input', detectSoon);
     street.addEventListener('blur', () => {
+      if (autoDetect(true)) return;
       if (!draft.consignee.houseNo && street.value) {
         const sp = splitStreet(street.value);
         if (sp.houseNo) { draft.consignee.street = sp.street; draft.consignee.houseNo = sp.houseNo; street.value = sp.street; $('[data-path="consignee.houseNo"]', root).value = sp.houseNo; }
@@ -202,6 +210,7 @@ export function render(root) {
 
     const coverOpts = (state.meta.coverAddresses || []).filter(a => !a.client_id || a.client_id === state.clientId);
     clear(consigneeBox,
+      pickupBanner(),
       typeSeg,
       h('div.grid.g4',
         h('label.field.sall', h('span', c.type === 'address' ? 'Name / Firma' : 'Name des Empfängers', h('b.req', '*')), h('div.ac', name1, acList)),
@@ -212,6 +221,74 @@ export function render(root) {
         fld('Kategorie', bind(h('select', h('option', { value: '' }, '–'), h('option', { value: 'PRIVATE' }, 'Privat'), h('option', { value: 'BUSINESS' }, 'Geschäft')), 'consignee.category')),
         coverOpts.length ? fld('Absender (Deckadresse)', bind(h('select', h('option', { value: '' }, `Standard: ${sender().name1 || client()?.name || ''}`), coverOpts.map(a => h('option', { value: a.id }, `${a.name1}, ${a.city || ''}`))), 'coverAddressId'), 'sall') : null,
         h('label.check.sall', bind(h('input', { type: 'checkbox' }), 'saveAddress'), 'Adresse ins Adressbuch übernehmen')));
+    for (const f of ['houseNo', 'name2', 'name3', 'addressExtra']) $(`[data-path="consignee.${f}"]`, consigneeBox)?.addEventListener('blur', () => autoDetect(true));
+    // nach Erkennung zum nächsten fehlenden Feld
+    if (pickupNote?.focus) { const el = $(`[data-path="consignee.${pickupNote.focus}"]`, consigneeBox); pickupNote.focus = null; setTimeout(() => el?.focus(), 20); }
+  }
+
+  // --- Packstation / Postfiliale / PaketShop automatisch erkennen (wie auf dhl.de) --------------
+  const TYPE_NAME = { locker: 'Packstation', postoffice: 'Postfiliale', parcelshop: 'PaketShop' };
+  const detectSoon = debounce(() => autoDetect(false), 700);
+  /** liefert true, wenn eine Abholstation erkannt und übernommen wurde */
+  function autoDetect(onBlur) {
+    const c = draft.consignee;
+    const hit = detectPickupPoint(c);
+    if (!hit) return false;
+    if (detectOff && detectOff === hit.text) return false;
+    // beim Tippen erst übernehmen, wenn die Nummer da ist (sonst mitten im Wort umschalten)
+    if (!onBlur && !(hit.lockerId || hit.retailId || hit.parcelShopId)) return false;
+    const carriersFor = carriersAvail().filter(k => k.consigneeTypes.includes(hit.type));
+    if (!carriersFor.length) {
+      pickupNote = { hit, unsupported: true };
+      renderConsignee();
+      return false;
+    }
+    const before = { consignee: { ...c }, carrier: draft.carrier, carrierAccountId: draft.carrierAccountId, product: draft.product };
+    let switched = null;
+    if (curCarrier() && !curCarrier().consigneeTypes.includes(hit.type)) {
+      switched = carriersFor[0];
+      draft.carrier = switched.id; draft.carrierAccountId = ''; draft.product = '';
+      for (const k of Object.keys(draft.services)) if (!switched.services.some(x => x.code === k)) delete draft.services[k];
+    }
+    Object.assign(c, applyPickupPoint(c, hit));
+    const missing = hit.type === 'locker' ? (!c.lockerId ? 'lockerId' : !c.postNumber ? 'postNumber' : null)
+      : hit.type === 'postoffice' ? (!c.retailId ? 'retailId' : null) : (!c.parcelShopId ? 'parcelShopId' : null);
+    pickupNote = { hit, before, switched, carriers: carriersFor.map(k => k.name), focus: missing || (!c.postalCode ? 'postalCode' : null) };
+    renderCarrier(); renderConsignee(); onChange();
+    return true;
+  }
+  function undoPickup() {
+    if (!pickupNote?.before) { pickupNote = null; renderConsignee(); return; }
+    const b = pickupNote.before;
+    detectOff = pickupNote.hit.text;
+    Object.keys(draft.consignee).forEach(k => delete draft.consignee[k]);
+    Object.assign(draft.consignee, b.consignee);
+    Object.assign(draft, { carrier: b.carrier, carrierAccountId: b.carrierAccountId, product: b.product });
+    pickupNote = null;
+    renderCarrier(); renderConsignee(); onChange();
+  }
+  const ICONS = {
+    locker: '<svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="4" width="26" height="24" rx="2.5" fill="currentColor" opacity=".16"/><rect x="3" y="4" width="26" height="24" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 4v24M21 4v24M3 12h9M3 20h9M21 10h8M21 16h8M21 22h8" stroke="currentColor" stroke-width="1.6"/><rect x="14.5" y="8" width="4" height="5" rx="1" fill="currentColor"/></svg>',
+    postoffice: '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 13 16 5l12 8v14H4z" fill="currentColor" opacity=".16"/><path d="M4 13 16 5l12 8v14H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><rect x="13" y="18" width="6" height="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9 15h4M19 15h4" stroke="currentColor" stroke-width="1.8"/></svg>',
+    parcelshop: '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 12h22v15H5z" fill="currentColor" opacity=".16"/><path d="M5 12h22v15H5zM3 12l3-7h20l3 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 19h8v8h-8z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M16 19v3" stroke="currentColor" stroke-width="1.8"/></svg>',
+  };
+  function pickupBanner() {
+    if (!pickupNote) return null;
+    const { hit } = pickupNote;
+    const name = TYPE_NAME[hit.type];
+    const nr = hit.lockerId || hit.retailId || hit.parcelShopId;
+    const icon = h('span.pk-icon', { html: ICONS[hit.type] });
+    if (pickupNote.unsupported) return h('div.pickup-hit.warn', icon, h('div', h('b', `${name} erkannt`), h('div.small', `Keines eurer Konten liefert an eine ${name}${hit.type === 'locker' || hit.type === 'postoffice' ? ' (nur DHL)' : ' (GLS oder DPD)'} – bitte eine Hausadresse angeben.`)));
+    const src = { street: 'aus der Straße', addressExtra: 'aus dem Adresszusatz', name2: 'aus Name 2', name3: 'aus Name 3' }[hit.source];
+    const c = draft.consignee;
+    const needPost = hit.type === 'locker' && !c.postNumber;
+    return h(`div.pickup-hit${needPost || !nr ? '.todo' : ''}`, icon,
+      h('div', h('b', `${name}${nr ? ` ${nr}` : ''} erkannt`),
+        h('div.small', [src ? `${src} übernommen` : null, hit.postNumber ? `Postnummer ${hit.postNumber}` : null,
+          pickupNote.switched ? `Frachtführer auf ${pickupNote.switched.name} gewechselt` : pickupNote.carriers?.length === 1 && draft.carrier === 'auto' ? `nur mit ${pickupNote.carriers[0]}` : null].filter(Boolean).join(' · ')),
+        !nr ? h('div.small.need', `Bitte noch die ${hit.type === 'locker' ? 'Packstation-Nummer' : hit.type === 'postoffice' ? 'Filialnummer' : 'PaketShop-ID'} eintragen.`)
+          : needPost ? h('div.small.need', 'Bitte noch die Postnummer des Empfängers eintragen (steht in der DHL-App bzw. auf der Kundenkarte).') : null),
+      h('button.btn.sm.ghost', { type: 'button', onclick: undoPickup }, 'Rückgängig'));
   }
 
   // --- Frachtführer / Produkt -------------------------------------------------
@@ -237,6 +314,9 @@ export function render(root) {
     renderServices();
   }
   function setCarrier(id) {
+    if (pickupNote) pickupNote.switched = null;
+    const ty = draft.consignee.type;
+    if (id !== 'auto' && ty && ty !== 'address' && !carrier(id).consigneeTypes.includes(ty)) { toast(`${carrier(id).name} liefert nicht an eine ${TYPE_NAME[ty]} – bitte Hausadresse angeben`, 'warn', 5000); pickupNote = null; }
     draft.carrier = id; draft.carrierAccountId = ''; draft.product = '';
     if (id === 'auto') draft.services = {};
     else { const c = carrier(id); for (const k of Object.keys(draft.services)) if (!c.services.some(s => s.code === k)) delete draft.services[k]; }
@@ -508,7 +588,7 @@ export function render(root) {
   function reset() {
     // Frachtführerwahl bleibt für die nächste Sendung stehen
     draft = emptyDraft({ carrier: draft.carrier, carrierAccountId: draft.carrierAccountId, product: draft.product });
-    order = null;
+    order = null; pickupNote = null; detectOff = '';
     clear(orderInfo); clear(msgsBox);
     rebuild();
     scan.focus();

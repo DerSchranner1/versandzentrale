@@ -1,3 +1,5 @@
+import { detectPickupPoint, applyPickupPoint } from './address.js';
+
 // Spalten für CSV-Import (Stapeldruck, Aufträge, Hotfolder, Label-API) – eine Quelle für Server und Oberfläche
 // Spaltennamen sind egal in Groß-/Kleinschreibung, Leerzeichen, _ . und -; jeder Name in `aliases` wird erkannt.
 
@@ -133,6 +135,7 @@ export function rowToInput(row) {
   else if (c.lockerId) c.type = 'locker';
   else if (c.retailId) c.type = 'postoffice';
   else if (c.parcelShopId) c.type = 'parcelshop';
+  else { const hit = detectPickupPoint(c); if (hit) Object.assign(c, applyPickupPoint(c, hit)); }   // „Packstation 123“ in der Straße
   out.parcels = [{ weight, count: count || 1, content, ...dims }];
   if (cod) out.services[COD[out.carrier] || 'cashOnDelivery'] = { amount: cod };
   if (insurance) out.services[INSURANCE[out.carrier] || 'additionalInsurance'] = insurance;

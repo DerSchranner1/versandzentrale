@@ -118,6 +118,7 @@ function quote(body) {
     for (const prod of car.products) {
       if (acc.carrier === 'dpd' && (isDpdOffline(acc) ? !prod.offline : !prod.online)) continue;
       if (parcels.some(p => p.weight > prod.maxWeight)) continue;
+      if (consignee.type && consignee.type !== 'address' && !car.consigneeTypes.includes(consignee.type)) continue;
       if (country !== 'DE' && ['V62KP', 'V01PAK', 'CL_KP', 'HOME_KP', 'E830', 'E10', 'E12', 'E18'].includes(prod.code)) continue;
       if (country === 'DE' && ['V53WPAK', 'V54EPAK', 'V66WPI', 'IE2'].includes(prod.code)) continue;
       const date = new Date().toLocaleDateString('sv-SE');
@@ -346,6 +347,7 @@ async function handle(method, pq, body) {
     return json({ checked: rows.length, changed: 0, withoutRate: rows.filter(x => x.cost == null).length, before: sum, after: sum, difference: 0, dryRun: !!body?.dryRun });
   }
   if ((m = path.match(/^\/alerts\/(\d+)\/resolve$/))) { R.resolved.add(+m[1]); return json({ ok: true }); }
+  if (path === '/admin/dpd/routing/update') { await new Promise(r => setTimeout(r, 700)); const i = lookup('/admin/dpd/routing', qp) || {}; return json({ ok: true, status: 'current', latest: i.distVersion || i.version || '26120701', installed: i.distVersion || i.version }); }
   if (/^\/admin\/(accounts\/\d+\/)?transfer-test$/.test(path)) {
     const host = body?.config?.sftpHost || 'edi.depot0163.example';
     await new Promise(r => setTimeout(r, 900));
