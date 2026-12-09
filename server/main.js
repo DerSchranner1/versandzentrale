@@ -99,15 +99,35 @@ export function createApp() {
   });
 }
 
-export function start({ port = config.port, host = config.host } = {}) {
+export function start(opts = {}) {
+  const { port = config.port, host = config.host } = opts;
   db.open();
   seed();
   const server = createApp();
   server.requestTimeout = 120_000;
-  server.listen(port, host, () => {
+  // Port belegt oder (unter Windows häufig) von Hyper-V/WSL reserviert: ohne feste Vorgabe auf den nächsten ausweichen
+  const fixed = opts.port !== undefined || config.portFixed;
+  let tryPort = port;
+  server.on('error', (e) => {
+    if (!['EACCES', 'EADDRINUSE'].includes(e.code)) throw e;
+    const why = e.code === 'EADDRINUSE' ? 'ist schon belegt (läuft versandzentrale bereits?)' : 'ist gesperrt – unter Windows oft für Hyper-V/WSL/Docker reserviert';
+    if (!fixed && tryPort < port + 20) {
+      log.warn('system', `Port ${tryPort} ${why} – weiche auf Port ${tryPort + 1} aus. Dauerhaft festlegen: VZ_PORT bzw. „port“ in config.json.`);
+      tryPort++;
+      setTimeout(() => server.listen(tryPort, host), 50);
+      return;
+    }
+    console.error(`\nversandzentrale kann nicht starten: Port ${tryPort} ${why}.\n` +
+      'Anderen Port wählen, z. B.\n  Windows (cmd):        set VZ_PORT=3000 && npm start\n  Windows (PowerShell): $env:VZ_PORT=3000; npm start\n  Linux/macOS:          VZ_PORT=3000 npm start\n' +
+      (e.code === 'EACCES' ? 'Reservierte Ports unter Windows anzeigen: netsh interface ipv4 show excludedportrange protocol=tcp\n' : ''));
+    process.exit(1);
+  });
+  server.on('listening', () => {
     const addr = server.address();
     log.info('system', `versandzentrale läuft auf http://${host === '0.0.0.0' ? 'localhost' : host}:${addr.port}`);
+    if (!fixed && addr.port !== port) console.log(`\n  → Im Browser öffnen: http://localhost:${addr.port}\n`);
   });
+  server.listen(port, host);
   startScheduler();
   const stop = () => { stopScheduler(); server.close(() => { db.close(); process.exit(0); }); setTimeout(() => process.exit(0), 3000).unref(); };
   process.once('SIGINT', stop);

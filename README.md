@@ -31,13 +31,31 @@ Multi-Carrier-Versandsoftware im Browser: Versandmaske für den Packplatz, echte
 
 ## Schnellstart
 
+Voraussetzung: [Node.js](https://nodejs.org) ab Version 22.13 (LTS) und Git.
+
 ```bash
 git clone https://github.com/DerSchranner1/versandzentrale.git
 cd versandzentrale
-npm start            # oder: node --disable-warning=ExperimentalWarning server/main.js
+npm start
 ```
 
-Dann <http://localhost:8080> öffnen. Beim ersten Start legt der Server den Benutzer **admin** an und schreibt das Erstpasswort in die Konsole (oder `VZ_ADMIN_PASSWORD` vorher setzen). Es gibt sofort einen Beispiel-Mandanten, je ein DHL- und GLS-Konto im Simulationsmodus, einen Browser-Drucker und „Packplatz 1“ – man kann also direkt eine Sendung durchspielen.
+Dann <http://localhost:8080> öffnen. Ist Port 8080 belegt oder gesperrt, weicht der Server auf 8081, 8082 … aus und zeigt die Adresse an; fest einstellen lässt er sich mit `VZ_PORT`. Beim ersten Start legt der Server den Benutzer **admin** an und schreibt das Erstpasswort in die Konsole (oder `VZ_ADMIN_PASSWORD` vorher setzen). Es gibt sofort einen Beispiel-Mandanten, je ein DHL- und GLS-Konto im Simulationsmodus, einen Browser-Drucker und „Packplatz 1“ – man kann also direkt eine Sendung durchspielen.
+
+**Windows:**
+
+1. Node.js (LTS) und Git für Windows installieren.
+2. Eingabeaufforderung öffnen – Administratorrechte sind nicht nötig – und in einen eigenen Ordner wechseln, **nicht** in `C:\Windows\System32` (dort startet „Als Administrator ausführen“ standardmäßig):
+   ```bat
+   cd /d C:\
+   git clone https://github.com/DerSchranner1/versandzentrale.git
+   cd versandzentrale
+   npm start
+   ```
+   Alternativ `start-windows.cmd` im Programmordner doppelklicken.
+3. Hinweis: In der Eingabeaufforderung ist `#` kein Kommentarzeichen – Befehle ohne Zusätze abtippen.
+4. Port 8080 ist unter Windows oft für Hyper-V/WSL/Docker reserviert (Fehler `EACCES`). Dann weicht versandzentrale automatisch aus; einen festen Port setzt man mit `set VZ_PORT=3000` vor `npm start` (PowerShell: `$env:VZ_PORT=3000`). Reservierte Bereiche zeigt `netsh interface ipv4 show excludedportrange protocol=tcp`.
+5. Fragt die Windows-Firewall nach, für *private Netzwerke* zulassen – dann erreichen auch die Packplatz-PCs den Server (`http://<Servername>:8080`).
+6. Als Dienst (startet mit Windows, ohne angemeldeten Benutzer) z. B. mit [NSSM](https://nssm.cc): `nssm install versandzentrale "C:\Program Files\nodejs\node.exe" "--disable-warning=ExperimentalWarning C:\versandzentrale\server\main.js"`, Arbeitsverzeichnis `C:\versandzentrale`.
 
 Mit Docker:
 
@@ -126,6 +144,7 @@ public/              Browser-Oberfläche (ES-Module, kein Build)
 shared/              Code für Browser und Server (Länder, Adressen, Code 128, Aztec, CSV)
 agent/               Druckagent für Packplätze (+ Windows-Rohdruck und COM-Waage per PowerShell)
 deploy/              systemd-Dienst
+start-windows.cmd    Start unter Windows per Doppelklick
 docs/                Dokumentation
 test/                Tests (node --test)
 ```

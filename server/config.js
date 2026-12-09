@@ -22,6 +22,8 @@ const dataDir = path.resolve(ROOT, pick('VZ_DATA_DIR', 'dataDir', 'data'));
 
 export const config = {
   port: Number(pick('VZ_PORT', 'port', 8080)),
+  // Port fest vorgegeben? Dann bei belegtem Port nicht ausweichen
+  portFixed: (process.env.VZ_PORT !== undefined && process.env.VZ_PORT !== '') || fileConfig.port !== undefined,
   host: pick('VZ_HOST', 'host', '0.0.0.0'),
   dataDir,
   dbFile: path.join(dataDir, 'versandzentrale.db'),
