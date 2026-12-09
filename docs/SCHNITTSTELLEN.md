@@ -9,6 +9,16 @@ Fremdsysteme (ERP, WMS, Shop) können Sendungen auf vier Wegen an versandzentral
 | Hotfolder | Systeme, die Dateien ablegen können | *Schnittstellen → Labeldruck-Schnittstellen → Hotfolder* |
 | Datenbank-Tabelle | ERP/WMS mit eigener Datenbank, ohne HTTP | *Schnittstellen → Labeldruck-Schnittstellen → Datenbank* |
 
+## CSV-Spalten
+
+Stapeldruck, Auftragsimport, Hotfolder, Label-API (CSV) und Datenbank-Schnittstelle verstehen dieselben Spalten. Die vollständige Liste mit Bedeutung, Beispielen und allen erkannten Schreibweisen steht in der Oberfläche unter *Stapeldruck → Aufbau der Datei* (dort auch Produktcodes und Service-Codes je Frachtführer, Beispiele zum Laden und eine Vorlage zum Herunterladen); im Code in `shared/csv-columns.js`. Kurzfassung:
+
+- Pflicht: `Name`, `PLZ`, `Ort`, `Gewicht` und – bei Hausadresse – `Strasse` (Hausnummer darf darin stehen)
+- `Frachtfuehrer` (dhl, gls, dpd) und `Produkt`; ohne Frachtführer wählt versandzentrale den günstigsten nach Preisliste
+- `Adresstyp` im Klartext (Adresse, Packstation, Postfiliale, PaketShop) oder automatisch aus `Packstation`/`Postfiliale`/`PaketShop`
+- `Nachnahme` und `Versicherung` als Betrag setzen den passenden Service; weitere Services als Spalte `service:<Code>` („ja“/„x“/„1“ = an)
+- `Versanddatum` als JJJJ-MM-TT oder TT.MM.JJJJ; Spaltennamen sind unabhängig von Groß-/Kleinschreibung, Leerzeichen, `_`, `.` und `-`
+
 ## Label-API
 
 ```bash

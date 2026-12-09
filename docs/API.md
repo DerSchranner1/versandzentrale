@@ -84,6 +84,14 @@ Die Services je Frachtführer und Produkt liefert `GET /carriers`.
 | `GET /fcc/optimize?from=&to=` | Einsparpotenzial bei günstigster Wahl |
 | `POST /fcc/invoices` | Frachtrechnung prüfen `{ carrier, invoiceNo, invoiceDate, csv, mapping? }` (Administrator) |
 | `GET /fcc/invoices`, `GET /fcc/invoices/{id}` | geprüfte Rechnungen mit Positionen und Ergebnis |
+| `GET /fcc/rates`, `GET /fcc/rates/{id}` | Preislisten (Administrator) |
+| `POST /fcc/rates`, `PUT /fcc/rates/{id}`, `DELETE /fcc/rates/{id}` | Preisliste anlegen/ändern/löschen `{ carrier, product, name, accountId?, clientId?, validFrom?, validTo?, zones, prices, options, rules }` – Aufbau siehe [FRACHTKOSTEN.md](FRACHTKOSTEN.md) |
+| `POST /fcc/rates/{id}/copy` | Kopie für neue Preisrunde `{ name, validFrom, percent, surcharges, endPrevious }` |
+| `POST /fcc/rates/test` | Probe rechnen `{ table, input: { country, postalCode, parcels, services, shipDate, consigneeType } }` |
+| `GET /fcc/rates/export?ids=`, `POST /fcc/rates/import` | Preislisten als JSON sichern/einlesen |
+| `GET /fcc/fuel`, `PUT /fcc/fuel` | Kraftstoffzuschlag je Frachtführer und Monat `{ dhl: [{ from: 'JJJJ-MM', percent }] }` |
+| `POST /fcc/recalculate` | Kosten vorhandener Sendungen neu berechnen `{ from, to, carrier?, dryRun }` |
+| `GET /alerts` | offene Warnungen (Übertragung, Nummernkreis, Routendatenbank) |
 | `POST /scale/read` | Gewicht der Waage am Packplatz lesen `{ stationId }` (Netzwerk- oder Agent-Waage) |
 
 ## Aufträge für die Versandmaske

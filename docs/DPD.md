@@ -21,9 +21,9 @@ Damit druckt versandzentrale die DPD-Paketscheine selbst – auch wenn keine Ver
 1. **Routendatenbank** (GeoRouting, Datei `GeoRouteDB_R<Datum>.zip` bzw. die Tabellen `ROUTES`, `SERVICE`, `COUNTRY`, `DEPOTS`). Einspielen unter *Einstellungen → Offline & EDI*. Sie hat ein Ablaufdatum – danach warnt die Versandmaske, bitte die neue Version einspielen.
 2. **Paketnummernkreis** vom Depot: unter *Offline & EDI → Nummernkreise* mit Art „DPD Paketnummern“, Präfix = Depotnummer (4-stellig) und 10-stelliger laufender Nummer. versandzentrale warnt, wenn der Kreis knapp wird.
 3. **Versanddepot, Kundennummer, DELIS-ID** im Konto, Servicecodes laut Vertrag (Vorgaben: Classic 101, Home/Predict 327, Kleinpaket 136, Kleinpaket Home 328, Classic + Nachnahme 109).
-4. **Übertragungsweg** für die Sendungsdaten (meist SFTP zum Depot): im Konto *Verzeichnis* (z. B. Ausgangsordner eines FTP-Clients) oder *Befehl*, etwa
+4. **Übertragungsweg** für die Sendungsdaten: am besten **SFTP** direkt im Konto (*Datenübertragung → SFTP*): Server, Port, Benutzer, Passwort oder privater Schlüssel und Zielverzeichnis vom Depot eintragen und **SFTP testen**. Der Test läuft vom versandzentrale-Server aus – also durch genau dessen Firewall – und zeigt Schritt für Schritt: Servername (DNS) → Port erreichbar → SSH-Server meldet sich → Verschlüsselung → Fingerabdruck → Anmeldung → Zielverzeichnis, auf Wunsch mit Schreibtest. Den angezeigten **Fingerabdruck** mit den Unterlagen des Depots vergleichen und übernehmen; ohne bestätigten Fingerabdruck wird nicht automatisch hochgeladen (Schutz vor falschem Server). Alternativ *Verzeichnis* (Ausgangsordner eines FTP-Clients) oder *Befehl*, etwa
    `winscp.com /command "open sftp://user@host/" "put {file}" "put {sem}" "exit"`.
-   `{file}` ist die Datendatei, `{sem}` die leere Semaphor-Datei `<name>.sem`, die DPD als „Datei vollständig“ erwartet.
+   In jedem Fall folgt der Datendatei die leere Semaphor-Datei `<name>.sem`, die DPD als „Datei vollständig“ erwartet.
 5. **Etikettenzertifizierung:** DPD verlangt vor dem Echtbetrieb Testetiketten zur Freigabe. Im Modus *Simulation* oder *Testumgebung* tragen die Etiketten „TESTETIKETT“; erst im Modus *Produktiv* entfällt der Hinweis. Das DPD-Logo als ZPL-Grafik (`^GFA…`) kann im Konto hinterlegt werden.
 
 **Etikett (A6)**
@@ -32,7 +32,11 @@ Absender- und Depotblock, Aztec-Code (Inhalt nach ISO/IEC 15434), Empfänger, Re
 
 **Tagesabschluss**
 
-Alle offenen Offline-Sendungen des Kontos gehen in eine Datei `MPSEXPDATA_<DELIS-ID>_CUST_<Depot>_D<JJJJMMTT>T<hhmmss>` (ISO-8859-1, Satzarten HEADER, PARCEL, COD, MSG für Predict). Die Datei wird sofort übertragen; klappt das nicht, wiederholt der Server alle 2 Minuten. Unter *Offline & EDI* bzw. im Tagesabschluss lässt sich jede Datei herunterladen und erneut senden.
+Alle offenen Offline-Sendungen des Kontos gehen in eine Datei `MPSEXPDATA_<DELIS-ID>_CUST_<Depot>_D<JJJJMMTT>T<hhmmss>` (ISO-8859-1, Satzarten HEADER, PARCEL, COD, MSG für Predict). Die Datei wird sofort übertragen; klappt das nicht, wiederholt der Server mit wachsendem Abstand (2, 4, 8 … höchstens 60 Minuten, bis zu 10 Versuche). Gleichzeitig erscheint eine **Warnung** an der Glocke oben rechts, im Tagesabschluss und unter *Offline & EDI* und – wenn unter *Einstellungen → Warnungen per E-Mail* Empfänger stehen – eine E-Mail. Werden die Zugangsdaten am Konto korrigiert, werden fehlgeschlagene Dateien sofort neu versucht. Jede Datei lässt sich außerdem herunterladen und von Hand erneut senden.
+
+**Warnungen** gibt es auch, wenn der Paketnummernkreis die Warnschwelle unterschreitet (Stand direkt im DPD-Konto sichtbar) und wenn die Routendatenbank in 14 Tagen abläuft oder abgelaufen ist.
+
+**SFTP-Technik:** versandzentrale bringt einen eigenen SSH-2/SFTP-Client mit (keine Zusatzpakete): Schlüsseltausch curve25519, ECDH, Diffie-Hellman Gruppe 14/16; Host-Schlüssel Ed25519, ECDSA, RSA; AES-GCM bzw. AES-CTR mit HMAC-SHA2; Anmeldung mit Passwort, keyboard-interactive oder Schlüssel (Ed25519/RSA/ECDSA, PEM oder OpenSSH ohne Passphrase); Schutz gegen die Terrapin-Lücke (strikter Schlüsseltausch).
 
 ## Sendungsstatus (POD)
 

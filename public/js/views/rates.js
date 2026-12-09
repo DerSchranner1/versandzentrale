@@ -6,7 +6,8 @@ import * as F from '/shared/freight.js';
 
 const STATE_TAG = { active: ['gültig', 'ok'], future: ['geplant', 'info'], expired: ['abgelaufen', ''], inactive: ['inaktiv', ''] };
 const de = (n) => n === undefined || n === null || n === '' ? '' : String(n).replace('.', ',');
-const money = (n) => n === undefined || n === null || n === '' ? '' : nf(n, 2);
+// Beträge mit mindestens 2, höchstens 4 Nachkommastellen (z. B. Maut 0,012 €/kg)
+const money = (n) => n === undefined || n === null || n === '' ? '' : Number(n).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 const num = (v) => parseNum(v);
 const carrierOf = (id) => state.meta.carriers.find(c => c.id === id);
 const productName = (car, code) => carrierOf(car)?.products.find(p => p.code === code)?.name || code;
