@@ -128,6 +128,33 @@ function apiKeyWizard(cls, sts, onDone) {
     } }] });
 }
 
+/** „Route testen“: zeigt, was die GeoRouting-Datenbank für Land/PLZ/Service liefert – zur Fehlersuche */
+function routeTester(accs) {
+  const dpd = accs.find(a => a.carrier === 'dpd' && a.config?.connection === 'offline') || accs.find(a => a.carrier === 'dpd');
+  const inp = (v, w, ph) => h('input', { type: 'text', value: v || '', placeholder: ph, style: { width: w } });
+  const cc = inp('DE', '60px'), pc = inp('', '90px', 'PLZ'), svc = inp(dpd?.config?.serviceCode_CL || '101', '70px', 'Service'), dep = inp(dpd?.config?.sendingDepot || '', '80px', 'Depot');
+  const out = h('div.stack');
+  const run = async () => {
+    clear(out, h('div.msg.info.small', 'Suche …'));
+    try {
+      const d = await get(`/admin/dpd/routing/diagnose${qs({ country: cc.value.trim(), postalCode: pc.value.trim(), serviceCode: svc.value.trim(), sendingDepot: dep.value.trim() })}`);
+      const tbl = (rows) => rows.length ? h('div', { style: { overflowX: 'auto' } }, h('table.list.compact.small', h('thead', h('tr', ['Service passt', 'BU', 'Land', 'PLZ von', 'bis', 'Socodes', 'SoAsCodes', 'Prio', 'D-Depot', 'S-Sort', 'D-Sort'].map(t => h('th', t)))),
+        h('tbody', rows.map(r => h('tr', h('td', r.serviceOk ? h('span.tag.ok', 'ja') : h('span.tag', 'nein')), h('td', r.bu), h('td', r.country), h('td.mono', r.from), h('td.mono', r.to), h('td.mono', { style: { maxWidth: '260px', wordBreak: 'break-all' } }, r.socodes), h('td.mono', { style: { maxWidth: '200px', wordBreak: 'break-all' } }, r.soascodes), h('td.num', r.priority), h('td.mono', r.dDepot), h('td.mono', r.sSort), h('td.mono', r.dSort)))))) : h('div.small.muted', 'keine');
+      clear(out,
+        d.error ? h('div.msg.err', d.error) : h('div.msg.ok', `Route: D-Depot ${d.result.dDepotStr} · O-Sort ${d.result.oSort || '–'} · D-Sort ${d.result.dSort || '–'} · S-Sort ${d.result.sSort || '–'} · Barcode-ID ${d.result.barcodeId} · ${d.result.serviceText || ''}`),
+        h('div.small', h('b', 'Land: '), d.country ? `${d.country.a2} / ${d.country.num} / ${d.country.a3}` : 'nicht gefunden', ' · ', h('b', 'Service: '), d.service ? `${d.service.code} ${d.service.text || ''} ${d.service.mark || ''}` : `nicht gefunden (${d.serviceCount} Servicecodes in der Datenbank)`,
+          ' · ', h('b', 'Versanddepot: '), d.sendingDepot ? `${d.sendingDepot.depot} ${d.sendingDepot.name1 || ''} ${d.sendingDepot.city || ''} (BU ${d.sendingDepot.bu || '–'})` : 'nicht gefunden'),
+        h('div.small', h('b', `Routen für das Land: ${nf(d.routesForCountry, 0)}`), d.countryValues?.length ? h('span.muted', ` · Landeswerte in der Tabelle: ${d.countryValues.map(c => `${c.country || '(leer)'} ${nf(c.n, 0)}`).join(', ')}`) : null),
+        h('div.small', h('b', 'Routen, deren PLZ-Bereich passt (Service egal):')), tbl(d.matching),
+        d.matching.length ? null : [h('div.small', h('b', 'Nächste Einträge unterhalb der PLZ:')), tbl(d.sample)],
+        h('details.small', h('summary', 'Servicecodes in der Datenbank'), h('div.mono', d.services.map(x => `${x.code} ${x.text || ''}`).join(' · '))));
+    } catch (e) { clear(out, h('div.msg.err', e.message)); }
+  };
+  pc.addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
+  return h('details', h('summary.small', 'Route testen (Fehlersuche)'), h('div.stack', { style: { marginTop: '6px' } },
+    h('div.row.wrap', h('span.small', 'Land'), cc, h('span.small', 'PLZ'), pc, h('span.small', 'Service'), svc, h('span.small', 'Versanddepot'), dep, h('button.btn.sm.primary', { onclick: run }, 'Route ermitteln')), out));
+}
+
 /** Nummernkreis anlegen/bearbeiten (aus Offline & EDI und direkt am Konto) */
 function rangeDialog(r, accounts, onSaved, presetAccountId) {
   const acc0 = accounts.find(a => a.id === (r?.carrier_account_id || presetAccountId));
@@ -742,6 +769,7 @@ async function offlineSection(box) {
     info.missing ? h('div.msg.warn', 'Noch nicht importiert – ohne Routendatenbank druckt DPD offline keine Etiketten.')
       : h('table.list.compact', h('tbody', [['Version', info.distVersion && info.distVersion !== info.version ? `${info.version} (DPD-Version ${info.distVersion})` : info.version], ['Gültig bis', h(`span${info.expired ? '.tag.err' : ''}`, String(info.expiration || '–').replace(/^(\d{4})(\d\d)(\d\d)$/, '$3.$2.$1'))], ['Eingespielt', `${dt(info.importedAt)}${info.source ? ` · ${info.source}` : ''}`], ['Format', info.format === 'georouting' ? 'GeoRouting (DPDgroup, seit 2023)' : 'BIC7 (alt: ROUTES/SERVICE/COUNTRY/DEPOTS)'], ['Inhalt', `${nf(info.routes, 0)} Routen${info.osorts ? ` · ${nf(info.osorts, 0)} O-Sort-Regeln` : ''} · ${nf(info.depots, 0)} Depots · ${nf(info.countries, 0)} Länder · ${nf(info.services, 0)} Services`]].map(([k, v]) => h('tr', h('td.muted', k), h('td', v))))),
     autoBox,
+    info.format === 'georouting' ? routeTester(accs) : null,
     h('details', h('summary.small', 'Datei von Hand einspielen'), h('div.row.wrap', { style: { marginTop: '6px' } }, fileIn, h('button.btn.primary', { onclick: upload }, 'Importieren')))));
   // Nummernkreise
   const offlineAccs = accs.filter(a => ['dpd', 'dhl'].includes(a.carrier));

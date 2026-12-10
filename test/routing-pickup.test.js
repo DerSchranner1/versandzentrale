@@ -190,3 +190,12 @@ test('GeoRouting-Format (customerfile mit #DEF:GEOROUTING-Satzarten) importieren
   assert.throws(() => routing.route({ sendingDepot: '0163', serviceCode: '101', country: 'AT', postalCode: '1010', shipDate: '2026-12-10' }), /keine Route/);
   assert.equal(db.q.get("SELECT name1 FROM dpd_depots WHERE depot = '0163'").name1, 'DPD Depot Nürnberg');
 });
+
+test('GeoRouting-Diagnose zeigt passende PLZ-Bereiche und Services', async () => {
+  const { geoDiagnose } = await import('../server/carriers/dpd/georouting.js');
+  const d = geoDiagnose({ country: 'DE', postalCode: '80331', serviceCode: '101', sendingDepot: '0163' });
+  assert.equal(d.result.dDepot, '0182');
+  assert.ok(d.matching.length >= 2);
+  assert.ok(d.matching.some(r => r.serviceOk === false));
+  assert.equal(d.service.code, '101');
+});

@@ -19,6 +19,7 @@ import { setupStatus } from '../services/setup.js';
 import { str } from '../util.js';
 import { listRanges, saveRange } from '../services/numbers.js';
 import { importRouting, routingInfo } from '../carriers/dpd/routing.js';
+import { geoDiagnose } from '../carriers/dpd/georouting.js';
 import { checkRoutingUpdate, autoSettings, autoState, saveAutoSettings, dpdOfflineInUse, DEFAULT_URL } from '../carriers/dpd/routing-update.js';
 import { markAccountCheck } from '../services/masterdata.js';
 import { listTransfers, getTransfer, sendTransfer, testSftp, sendPendingTransfers } from '../services/transfers.js';
@@ -263,6 +264,10 @@ export function registerAdmin(r) {
   r.post('/api/v1/admin/dpd/routing/update', A, async ({ user, body }) => {
     try { const out = await checkRoutingUpdate({ force: !!body?.force, reason: `manuell (${user.username})` }); audit(user, 'dpd.routendatenbank.pruefen', 'settings', null, { status: out.status, version: out.latest }); return { ok: true, ...out }; }
     catch (e) { return { ok: false, error: e.message }; }
+  });
+  r.get('/api/v1/admin/dpd/routing/diagnose', A, ({ query }) => {
+    if (routingInfo()?.format !== 'georouting') throw badRequest('Diagnose gibt es für die GeoRouting-Datenbank – erst importieren');
+    return geoDiagnose({ country: str(query.country, 3) || 'DE', postalCode: str(query.postalCode, 12), serviceCode: str(query.serviceCode, 3) || '101', sendingDepot: str(query.sendingDepot, 7) });
   });
   r.post('/api/v1/admin/dpd/routing', A, ({ user, body }) => {
     // entweder eine ZIP-Datei (GeoRouteDB_R….zip) oder einzelne Dateien { ROUTES: base64, … }
