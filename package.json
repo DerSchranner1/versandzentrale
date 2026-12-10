@@ -13,6 +13,7 @@
     "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\"",
     "agent": "node agent/print-agent.js",
     "demo": "node --disable-warning=ExperimentalWarning demo/make-data.mjs dist/demo && node demo/build.mjs",
-    "demo:build": "node demo/build.mjs"
+    "demo:build": "node demo/build.mjs",
+    "reset-admin": "node --disable-warning=ExperimentalWarning server/reset-admin.js"
   }
 }

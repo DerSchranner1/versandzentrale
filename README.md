@@ -39,7 +39,7 @@ cd versandzentrale
 npm start
 ```
 
-Dann <http://localhost:8080> öffnen. Ist Port 8080 belegt oder gesperrt, weicht der Server auf 8081, 8082 … aus und zeigt die Adresse an; fest einstellen lässt er sich mit `VZ_PORT`. Beim ersten Start legt der Server den Benutzer **admin** an und schreibt das Erstpasswort in die Konsole (oder `VZ_ADMIN_PASSWORD` vorher setzen). Es gibt sofort einen Beispiel-Mandanten, je ein DHL- und GLS-Konto im Simulationsmodus, einen Browser-Drucker und „Packplatz 1“ – man kann also direkt eine Sendung durchspielen.
+Dann <http://localhost:8080> öffnen. Ist Port 8080 belegt oder gesperrt, weicht der Server auf 8081, 8082 … aus und zeigt die Adresse an; fest einstellen lässt er sich mit `VZ_PORT`. Beim ersten Start legt der Server den Benutzer **admin** an und schreibt das Erstpasswort in die Konsole (oder `VZ_ADMIN_PASSWORD` vorher setzen). Passwort vergessen oder Konsole schon zu: im Programmordner `npm run reset-admin` – das setzt ein neues Passwort und zeigt es an. Es gibt sofort einen Beispiel-Mandanten, je ein DHL- und GLS-Konto im Simulationsmodus, einen Browser-Drucker und „Packplatz 1“ – man kann also direkt eine Sendung durchspielen.
 
 **Windows:**
 
