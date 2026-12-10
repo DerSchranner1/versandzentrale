@@ -1,4 +1,5 @@
 // Stammdaten: Mandanten, Frachtführer-Konten, Packplätze
+import { fieldRequired } from '../../shared/required.js';
 import { q, json } from '../db.js';
 import { encrypt, decrypt } from '../crypto.js';
 import { getCarrier } from '../carriers/index.js';
@@ -54,13 +55,10 @@ export function saveAccount(data, id = null) {
   }
   if (!['simulation', 'sandbox', 'production'].includes(data.mode)) throw new HttpError(400, 'Ungültiger Modus');
   if (data.autoCloseTime && !/^\d{2}:\d{2}$/.test(data.autoCloseTime)) throw new HttpError(400, 'Uhrzeit für automatischen Abschluss als HH:MM angeben');
+  const ctx = { mode: data.mode, ...conf };
+  const missing = carrier.accountFields.filter(f => fieldRequired(f, carrier.accountFields, ctx) && !(f.secret ? secrets[f.key] : String(conf[f.key] ?? '').trim()));
+  if (missing.length) throw new HttpError(400, `Pflichtfeld${missing.length > 1 ? 'er' : ''} fehlt: ${missing.map(f => f.label).join(', ')}`, { fields: missing.map(f => f.key) });
   for (const f of carrier.accountFields) {
-    if (Array.isArray(f.required) && f.required.includes(data.mode)) {
-      const has = f.secret ? !!secrets[f.key] : !!conf[f.key];
-      if (!has && !(data.carrier === 'dhl' && data.mode === 'sandbox' && ['gkpUser', 'gkpPassword', 'ekp'].includes(f.key))) {
-        throw new HttpError(400, `Pflichtfeld fehlt: ${f.label}`);
-      }
-    }
     if (f.pattern && conf[f.key] && !new RegExp(f.pattern).test(String(conf[f.key]))) throw new HttpError(400, `Ungültiger Wert: ${f.label}`);
   }
   const row = {

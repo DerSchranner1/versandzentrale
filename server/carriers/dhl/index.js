@@ -74,12 +74,12 @@ export const PRINT_FORMATS = [
 
 export const ACCOUNT_FIELDS = [
   { key: 'connection', label: 'Anbindung', type: 'select', options: [['online', 'Online – Parcel DE Shipping API'], ['offline', 'Offline – eigene Etiketten + EDI (in Vorbereitung)']], default: 'online' },
-  { key: 'apiKey', label: 'API-Key (developer.dhl.com, „Client ID“)', type: 'password', secret: true, required: ['sandbox', 'production'] },
-  { key: 'apiSecret', label: 'API-Secret (für OAuth)', type: 'password', secret: true },
+  { key: 'apiKey', label: 'API-Key (developer.dhl.com, „Client ID“)', type: 'password', secret: true, required: { mode: ['sandbox', 'production'], connection: ['online'] } },
+  { key: 'apiSecret', label: 'API-Secret (für OAuth)', type: 'password', secret: true, required: { mode: ['sandbox', 'production'], connection: ['online'], authMode: ['oauth'] } },
   { key: 'authMode', label: 'Anmeldung', type: 'select', options: [['oauth', 'OAuth 2.0 (empfohlen)'], ['basic', 'Basic Auth + API-Key']], default: 'oauth' },
-  { key: 'gkpUser', label: 'Benutzer Geschäftskundenportal (GKP)', type: 'text', help: 'Testumgebung: leer lassen → user-valid' },
-  { key: 'gkpPassword', label: 'Passwort GKP', type: 'password', secret: true },
-  { key: 'ekp', label: 'EKP (10-stellige Kundennummer)', type: 'text', pattern: '^\\d{10}$', help: 'Testumgebung: 3333333333' },
+  { key: 'gkpUser', label: 'Benutzer Geschäftskundenportal (GKP)', type: 'text', required: { mode: ['production'], connection: ['online'] }, help: 'Pflicht im Produktivbetrieb; Testumgebung: leer lassen → user-valid' },
+  { key: 'gkpPassword', label: 'Passwort GKP', type: 'password', secret: true, required: { mode: ['production'], connection: ['online'] } },
+  { key: 'ekp', label: 'EKP (10-stellige Kundennummer)', type: 'text', pattern: '^\\d{10}$', required: { mode: ['production'] }, help: 'Pflicht im Produktivbetrieb; Testumgebung: 3333333333' },
   { key: 'participation', label: 'Teilnahme (Standard)', type: 'text', default: '01', pattern: '^\\w{2}$' },
   ...PRODUCTS.map(p => ({ key: `billing_${p.code}`, label: `Abrechnungsnummer ${p.name} (optional)`, type: 'text', pattern: '^\\d{10}\\w{2}\\w{2}$', help: `Sonst EKP + ${p.procedure} + Teilnahme`, group: 'Abrechnungsnummern' })),
   { key: 'retoureBillingNumber', label: 'Abrechnungsnummer Retoure (Verfahren 07)', type: 'text', group: 'Abrechnungsnummern' },

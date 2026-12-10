@@ -86,7 +86,7 @@ test('POD: simulierter Verlauf bis zur Zustellung, eigener Zustellnachweis', asy
 });
 
 test('POD: DHL Shipment Tracking – Status, Empfänger und Nachweis-PDF', async () => {
-  const accId = md.saveAccount({ clientId, carrier: 'dhl', name: 'DHL POD', mode: 'production', config: { apiKey: 'k', trackingApiKey: 'trackkey', ekp: '1234567890' } });
+  const accId = md.saveAccount({ clientId, carrier: 'dhl', name: 'DHL POD', mode: 'production', config: { apiKey: 'k', apiSecret: 's', gkpUser: 'u', gkpPassword: 'p', trackingApiKey: 'trackkey', ekp: '1234567890' } });
   const sid = db.q.insert('shipments', { client_id: clientId, carrier_account_id: accId, carrier: 'dhl', product: 'V01PAK', mode: 'production', status: 'closed', ship_date: '2026-12-01',
     consignee: consignee, shipper: {}, tracking_numbers: '00340434161094042557', parcel_count: 1, total_weight: 1, created_at: '2026-12-01 08:00:00' });
   db.q.insert('parcels', { shipment_id: sid, seq: 1, tracking_number: '00340434161094042557', weight: 1 });

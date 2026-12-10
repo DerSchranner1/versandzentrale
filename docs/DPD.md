@@ -41,3 +41,7 @@ Alle offenen Offline-Sendungen des Kontos gehen in eine Datei `MPSEXPDATA_<DELIS
 ## Sendungsstatus (POD)
 
 Für die Statusabfrage nutzt versandzentrale den ParcelLifeCycleService. Dafür braucht auch ein Offline-Konto DELIS-ID und Passwort.
+
+## Routendatenbank vom DPD-Verteiler
+
+Der automatische Abruf (esolutions.dpd.com) liefert ein ZIP mit **einer** Datei `bu_customerfile_<Version>_…`. Darin stehen alle Tabellen hintereinander, jede mit eigenem Kopf `#Filename: ROUTES`, `#Filename: SERVICE` usw. versandzentrale zerlegt die Datei an diesen Köpfen; Einzeldateien (ROUTES, SERVICE, COUNTRY, DEPOTS) im ZIP gehen weiterhin. Klappt der Import nicht, nennt die Fehlermeldung die gefundenen Abschnitte und den Dateianfang.

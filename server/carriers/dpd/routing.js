@@ -48,28 +48,71 @@ function collectFiles(input, prefix = '', depth = 0) {
   return out;
 }
 
+const KINDS = ['ROUTES', 'SERVICE', 'COUNTRY', 'DEPOTS'];
+const COLS = { 11: 'ROUTES', 4: 'SERVICE', 6: 'COUNTRY', 14: 'DEPOTS' };
+
+/** Text dekodieren: UTF-8, sonst Latin-1 (ältere Dateien) */
+function decode(buf) {
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { return buf.toString('latin1'); }
+}
+
 /**
- * Importiert die Routendatenbank. files: { DATEINAME: Buffer } oder eine ZIP-Datei (GeoRouteDB_R*.zip).
+ * Eine Datei in Tabellen-Abschnitte zerlegen. DPD liefert die Tabellen als Einzeldateien (ROUTES, SERVICE …) oder –
+ * beim Download über den Verteilerdienst – alle in einer Datei („customerfile“), jeweils mit eigenem Kopf „#Filename: ROUTES“.
+ */
+function sections(buf) {
+  const marks = [];
+  for (let i = buf.indexOf('#Filename:'); i !== -1; i = buf.indexOf('#Filename:', i + 10)) {
+    if (i === 0 || buf[i - 1] === 0x0a) marks.push(i);
+  }
+  if (marks.length < 2) return [buf];
+  const parts = [];
+  if (marks[0] > 0 && buf.subarray(0, marks[0]).toString('latin1').trim()) parts.push(buf.subarray(0, marks[0]));
+  marks.forEach((m, k) => parts.push(buf.subarray(m, marks[k + 1] ?? buf.length)));
+  return parts;
+}
+
+/** Art eines Abschnitts: #Filename, Feldnamen im Kopf, sonst Spaltenzahl der Datenzeilen */
+function classify(head, fileName) {
+  const fn = /^#\s*Filename\s*:\s*([^\r\n]+)/im.exec(head)?.[1].trim().toUpperCase().replace(/\.[A-Z0-9]{1,4}$/, '');
+  if (fn) return KINDS.includes(fn) ? fn : null;
+  if (/DestinationCountry\s*\|\s*BeginPostCode/i.test(head)) return 'ROUTES';
+  if (/ServiceCode\s*\|\s*ServiceText/i.test(head)) return 'SERVICE';
+  if (/GeoPostDepotNumber/i.test(head)) return 'DEPOTS';
+  if (/ISO-NumCountryCode/i.test(head)) return 'COUNTRY';
+  if (fileName) {
+    const tokens = path.basename(fileName).toUpperCase().replace(/\.[A-Z0-9]{1,4}$/, '').split(/[^A-Z]+/).filter(Boolean);
+    const k = KINDS.find(x => tokens.includes(x));
+    if (k) return k;
+  }
+  const line = head.split(/\r?\n/).find(l => l.trim() && !l.startsWith('#'));
+  if (!line) return null;
+  const n = line.replace(/\|\s*$/, '').split('|').length;
+  return COLS[n] || null;
+}
+
+/**
+ * Importiert die Routendatenbank. files: { DATEINAME: Buffer } oder eine ZIP-Datei (GeoRouteDB_R*.zip bzw. customerfile).
  */
 export function importRouting(input, extra = {}) {
   const files = collectFiles(input);
   const byName = {};
-  // 1. nach Dateiname: ROUTES, ROUTES.txt, ROUTES_26120701.txt, GeoRouting/ROUTES … (SERVICEINFO ist nicht SERVICE)
+  const seen = [];
   for (const [name, buf] of Object.entries(files)) {
-    const tokens = path.basename(name).toUpperCase().replace(/\.[A-Z0-9]{1,4}$/, '').split(/[^A-Z]+/).filter(Boolean);
-    for (const k of Object.keys(COLUMNS)) if (!byName[k] && tokens.includes(k)) byName[k] = buf.toString('latin1');
+    const parts = sections(buf);
+    for (const part of parts) {
+      const head = part.subarray(0, 4000).toString('latin1');
+      const kind = classify(head, parts.length === 1 ? name : null);
+      const label = /^#\s*Filename\s*:\s*([^\r\n]+)/im.exec(head)?.[1].trim();
+      seen.push(`${name}${parts.length > 1 ? ` → ${label || 'Abschnitt'}` : ''} (${Math.round(part.length / 1024)} KB${kind ? `, ${kind}` : ''})`);
+      if (kind && !byName[kind]) byName[kind] = decode(part);
+    }
   }
-  // 2. nach Inhalt (Feldnamen in der Kopfzeile), falls DPD die Dateien anders benennt
-  for (const [, buf] of Object.entries(files)) {
-    const head = buf.subarray(0, 4000).toString('latin1');
-    const kind = /DestinationCountry\s*\|\s*BeginPostCode/i.test(head) ? 'ROUTES' : /ServiceCode\s*\|\s*ServiceText/i.test(head) ? 'SERVICE'
-      : /ISO-NumCountryCode|ISO-Alpha3CountryCode/i.test(head) && !/GeoPostDepot/i.test(head) ? 'COUNTRY' : /GeoPostDepotNumber/i.test(head) ? 'DEPOTS' : null;
-    if (kind && !byName[kind]) byName[kind] = buf.toString('latin1');
-  }
-  const missing = ['ROUTES', 'SERVICE', 'COUNTRY', 'DEPOTS'].filter(k => !byName[k]);
+  const missing = KINDS.filter(k => !byName[k]);
   if (missing.length) {
-    const list = Object.entries(files).slice(0, 20).map(([n, b]) => `${n} (${Math.round(b.length / 1024)} KB)`).join(', ');
-    throw new CarrierError(`Routendatenbank unvollständig: ${missing.join(', ')} nicht gefunden. Enthalten: ${list || 'keine Dateien'}`);
+    const first = Object.values(files)[0];
+    const peek = first ? first.subarray(0, 160).toString('latin1').replace(/[^\x20-\x7e\u00a0-\u00ff]+/g, '⏎').slice(0, 160) : '';
+    throw new CarrierError(`Routendatenbank unvollständig: ${missing.join(', ')} nicht gefunden. Enthalten: ${seen.slice(0, 20).join(', ') || 'keine Dateien'}${peek ? `. Dateianfang: „${peek}“` : ''}`);
   }
   const t = Object.fromEntries(Object.entries(byName).map(([k, v]) => [k, parseTable(v)]));
   const routes = toObjects(t.ROUTES, 'ROUTES');

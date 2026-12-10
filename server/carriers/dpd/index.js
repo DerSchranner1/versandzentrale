@@ -37,9 +37,9 @@ export const SERVICES = [
 
 export const ACCOUNT_FIELDS = [
   { key: 'connection', label: 'Anbindung', type: 'select', options: [['online', 'Online – DPD Web Services (Etikett von DPD)'], ['offline', 'Offline – eigene Etiketten + MPSEXPDATA (DPD-Zertifizierung nötig)']], default: 'online' },
-  { key: 'delisId', label: 'DELIS-ID (Benutzer)', type: 'text', help: 'Testsystem: Zugangsdaten von DPD (esolutions.dpd.com)' },
-  { key: 'password', label: 'Passwort (nur online)', type: 'password', secret: true },
-  { key: 'sendingDepot', label: 'Versanddepot (4-stellig)', type: 'text', pattern: '^\\d{4}$', placeholder: '0163' },
+  { key: 'delisId', label: 'DELIS-ID (Benutzer)', type: 'text', required: ['sandbox', 'production'], help: 'Pflicht online und offline (Dateiname der Sendungsdaten). Testsystem: Zugangsdaten von DPD (esolutions.dpd.com)' },
+  { key: 'password', label: 'Passwort (nur online)', type: 'password', secret: true, required: { mode: ['sandbox', 'production'], connection: ['online'] } },
+  { key: 'sendingDepot', label: 'Versanddepot (4-stellig)', type: 'text', pattern: '^\\d{4}$', placeholder: '0163', required: ['sandbox', 'production'] },
   { key: 'customerNumber', label: 'DPD-Kundennummer', type: 'text' },
   { key: 'messageLanguage', label: 'Sprache der Meldungen', type: 'select', options: [['de_DE', 'Deutsch'], ['en_EN', 'Englisch']], default: 'de_DE' },
   { key: 'endpoint', label: 'Abweichende Web-Service-URL (optional)', type: 'text', placeholder: 'https://public-ws.dpd.com/services' },

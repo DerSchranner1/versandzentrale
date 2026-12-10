@@ -3,6 +3,7 @@ import { h, clear, toast, form, modal, confirmDlg, dt, carTag, modeTag, statusTa
 import { get, post, put, del, qs } from '../api.js';
 import { state, loadMeta } from '../state.js';
 import { countryList } from '/shared/countries.js';
+import { fieldRequired } from '/shared/required.js';
 import { handlePrintResults } from '../print-client.js';
 import { alertBanner } from '../alerts.js';
 
@@ -209,6 +210,29 @@ async function accounts(box, params = []) {
     const values = a ? { name: a.name, clientId: a.clientId, mode: a.mode, autoCloseTime: a.autoCloseTime || '', active: a.active, ...Object.fromEntries(Object.entries(a.config).map(([k, v]) => [`config.${k}`, v])) } : { clientId: state.clientId, mode: 'sandbox', active: true };
     const f = form(fields, values);
     const result = h('div');
+    // Pflichtfelder: Stern je nach Modus/Anbindung/Übertragungsart, beim Speichern rot markieren
+    const ctx = () => {
+      const c = { mode: f.inputs.mode.input.value };
+      for (const fd of car.accountFields) { const inp = f.inputs[`config.${fd.key}`]?.input; if (inp) c[fd.key] = inp.type === 'checkbox' ? inp.checked : inp.value; }
+      return c;
+    };
+    const stars = car.accountFields.filter(fd => fd.required && f.inputs[`config.${fd.key}`]).map(fd => {
+      const star = h('b.req', { title: 'Pflichtfeld' }, '*');
+      f.inputs[`config.${fd.key}`].input.closest('label').querySelector('span')?.append(star);
+      return { fd, star };
+    });
+    const reqLegend = h('div.small.muted.sall', h('b.req', '*'), ' Pflichtfeld für den gewählten Modus – im Modus „Simulation“ ist nichts Pflicht.');
+    const isEmpty = (fd) => { const inp = f.inputs[`config.${fd.key}`].input; return !String(inp.value || '').trim() && !(fd.secret && a?.secretsSet?.[fd.key]); };
+    const missingRequired = () => { const c = ctx(); return stars.filter(({ fd }) => fieldRequired(fd, car.accountFields, c) && isEmpty(fd)).map(({ fd }) => fd); };
+    const markRequired = () => {
+      const c = ctx();
+      for (const { fd, star } of stars) {
+        const req = fieldRequired(fd, car.accountFields, c);
+        star.style.display = req ? '' : 'none';
+        if (!req || !isEmpty(fd)) f.inputs[`config.${fd.key}`].input.classList.remove('invalid');
+      }
+    };
+    f.inputs.mode.input.closest('label').after(reqLegend);
     // Felder nur zeigen, wenn ihre Bedingung passt (z. B. SFTP-Felder nur bei Übertragungsart SFTP)
     const visible = () => {
       for (const { input, f: fd } of Object.values(f.inputs)) {
@@ -216,6 +240,7 @@ async function accounts(box, params = []) {
         const ok = Object.entries(fd.when).every(([k, vals]) => vals.includes(f.inputs[`config.${k}`]?.input.value ?? car.accountFields.find(x => x.key === k)?.default));
         input.closest('label').style.display = ok ? '' : 'none';
       }
+      markRequired();
       sftpBox.style.display = f.inputs['config.transferMode']?.input.value === 'sftp' && (!f.inputs['config.connection'] || f.inputs['config.connection'].input.value === 'offline') ? '' : 'none';
     };
     const sftpBox = h('div.stack.sall', { style: { padding: '8px 0 4px' } });
@@ -242,7 +267,7 @@ async function accounts(box, params = []) {
         h('div.small.muted', 'Prüft der Reihe nach: Servername (DNS) → Port/Firewall → SSH → Fingerabdruck → Anmeldung → Zielverzeichnis. Läuft vom Server aus, auf dem versandzentrale installiert ist – also genau durch dessen Firewall. Ungespeicherte Eingaben werden mitgetestet.'), out);
       f.inputs['config.sftpHostKey']?.input.closest('label').after(sftpBox);
     }
-    for (const { input } of Object.values(f.inputs)) input.addEventListener('change', visible);
+    for (const { input } of Object.values(f.inputs)) { input.addEventListener('change', visible); input.addEventListener('input', markRequired); }
     visible();
     // Offline-Betrieb direkt am Konto: Nummernkreis und Datenübertragungen (EDI)
     const offlineBox = h('div.stack.sall.offline-box');
@@ -282,6 +307,13 @@ async function accounts(box, params = []) {
         { label: 'Deaktivieren', cls: 'danger', onClick: async (cl) => { try { await del(`/admin/accounts/${a.id}`); cl(); await refresh(); accounts(clear(box)); } catch (e) { toast(e.message, 'err'); } } }] : []),
       { label: 'Abbrechen', onClick: cl => cl() },
       { label: 'Speichern', cls: 'primary', onClick: async (cl) => {
+        const miss = missingRequired();
+        if (miss.length) {
+          for (const fd of miss) f.inputs[`config.${fd.key}`].input.classList.add('invalid');
+          f.inputs[`config.${miss[0].key}`].input.scrollIntoView({ block: 'center' });
+          f.inputs[`config.${miss[0].key}`].input.focus();
+          return toast(`Bitte ausfüllen: ${miss.map(fd => fd.label).join(', ')}`, 'err', 7000);
+        }
         const v = f.get();
         const body = { carrier: car.id, name: v.name, clientId: Number(v.clientId), mode: v.mode, autoCloseTime: v.autoCloseTime || null, active: v.active, config: {} };
         for (const [k, val] of Object.entries(v)) if (k.startsWith('config.')) body.config[k.slice(7)] = val;

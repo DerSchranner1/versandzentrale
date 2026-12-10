@@ -124,3 +124,20 @@ test('Packstation, Postfiliale und PaketShop im Freitext erkennen', () => {
   assert.equal(r.consignee.type, 'locker');
   assert.equal(r.consignee.postNumber, '12345678');
 });
+
+test('Routendatenbank als eine Datei („customerfile“ wie vom DPD-Verteiler) mit #Filename-Abschnitten', () => {
+  const one = (name, body) => `#Filename: ${name}\n#Version: 26121001\n#Expiration: 20991231\n${body}`;
+  const file = [
+    one('DEPOTS', '#Fields: GeoPostDepotNumber|IATALikeCode|GroupID|Name1|Name2|Address1|Address2|PostCode|CityName|ISO-Alpha2CountryCode|Phone|Fax|Mail|WEB|\n0163|NUE||Depot Nürnberg||||||DE|||||\n0184|MUC||Depot||||||DE|||||\n'),
+    one('COUNTRY', '#Fields: ISO-NumCountryCode|ISO-Alpha2CountryCode|ISO-Alpha3CountryCode|DestinationLanguages|FlagPostCodeNo|PostCodePattern|\n276|DE|DEU|DE||\n'),
+    one('SERVICEINFO', '#Fields: ServiceCode|Info|\n101|x|\n'),
+    one('SERVICE', '#Fields: ServiceCode|ServiceText|ServiceMark|ServiceElements|\n101|D||001|\n'),
+    one('ROUTES', '#Fields: DestinationCountry|BeginPostCode|EndPostCode|ServiceCodes|RoutingPlaces|SendingDate|O-Sort|D-Depot|GroupingPriority|D-Sort|BarcodeID|\nDE|80000|87999||||14|0184||H52|37|\n'),
+  ].join('');
+  const info = routing.importRouting(zip({ bu_customerfile_26121001_B001_11324135224: Buffer.from(file, 'utf8').toString('latin1') }));
+  assert.equal(info.routes, 1);
+  assert.equal(info.version, '26121001');
+  assert.equal(routing.route({ sendingDepot: '0163', serviceCode: '101', country: 'DE', postalCode: '80331' }).dDepot, '0184');
+  assert.equal(db.q.get("SELECT name1 FROM dpd_depots WHERE depot = '0163'").name1, 'Depot Nürnberg');
+  assert.throws(() => routing.importRouting(zip({ kaputt: 'irgendwas\nohne Tabellen\n' })), /Dateianfang/);
+});
