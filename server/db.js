@@ -529,6 +529,24 @@ const MIGRATIONS = [
   DROP TABLE interfaces;
   ALTER TABLE interfaces_new RENAME TO interfaces;
   `,
+  // 6: DPD GeoRouting (neues Format seit 2023: CUSTOMERROUTE, CUSTOMERR3OSORT, SOCODE, BUSINESSUNIT …)
+  `
+  ALTER TABLE dpd_depots ADD COLUMN depot_str TEXT;
+  ALTER TABLE dpd_depots ADD COLUMN bu TEXT;
+  CREATE TABLE dpd_geo_routes (
+    id INTEGER PRIMARY KEY, bu TEXT, country TEXT NOT NULL, trade_status TEXT, begin_pc TEXT, end_pc TEXT,
+    socodes TEXT, soascodes TEXT, priority INTEGER, d_depot TEXT, s_sort TEXT, partner TEXT, d_sort TEXT,
+    wide INTEGER NOT NULL DEFAULT 0   -- 1 = breiter oder nicht numerischer PLZ-Bereich (wird gesondert gesucht)
+  );
+  CREATE INDEX idx_dpd_geo_routes ON dpd_geo_routes(country, wide, begin_pc, end_pc);
+  CREATE TABLE dpd_geo_osort (
+    id INTEGER PRIMARY KEY, places TEXT, country TEXT, d_depot TEXT, begin_pc TEXT, end_pc TEXT,
+    socodes TEXT, soascodes TEXT, priority INTEGER, o_sort TEXT
+  );
+  CREATE INDEX idx_dpd_geo_osort ON dpd_geo_osort(country, d_depot);
+  CREATE TABLE dpd_bu (code TEXT PRIMARY KEY, alpha TEXT, name TEXT, country TEXT);
+  CREATE TABLE dpd_network (country TEXT, bu TEXT, code TEXT, name TEXT);
+  `,
 ];
 
 function norm(v) {

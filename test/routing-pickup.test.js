@@ -141,3 +141,52 @@ test('Routendatenbank als eine Datei („customerfile“ wie vom DPD-Verteiler) 
   assert.equal(db.q.get("SELECT name1 FROM dpd_depots WHERE depot = '0163'").name1, 'Depot Nürnberg');
   assert.throws(() => routing.importRouting(zip({ kaputt: 'irgendwas\nohne Tabellen\n' })), /Dateianfang/);
 });
+
+test('GeoRouting-Format (customerfile mit #DEF:GEOROUTING-Satzarten) importieren und routen', () => {
+  const file = [
+    '#FILE;bu_customerfile_26120701_B001_11324135224;',
+    '#VERSION;26120701;',
+    '#DEF:GEOROUTING:VERSION;VERSIONNUMBER;VALIDFROM;VALIDTO;BARCODEID;;',
+    '#DEF:GEOROUTING:COUNT;SUBTYPE;COUNT;;',
+    '#DEF:GEOROUTING:COUNTRY;COUNTRYCODE;ISONUMCOUNTRYCODE;ISOALPHA3COUNTRYCODE;DESTINATIONLANGUAGES;FLAGPOSTCODENO;POSTCODEPATTERN;;',
+    '#DEF:GEOROUTING:SOCODE;SOCODE;SERVICETEXT;SERVICEMARK;ELEMENTCODES;ASCODENEEDED;;',
+    '#DEF:GEOROUTING:CUSTOMERROUTE;BUCODE;DESTINATIONCOUNTRYCODE;TRADESTATUS;BEGINPOSTCODE;ENDPOSTCODE;SOCODES;SOASCODES;PRIORITY;DDEPOT;SSORT;PARTNERCODE;DSORT;;',
+    '#DEF:GEOROUTING:CUSTOMERR3OSORT;ROUTINGPLACES;DESTINATIONCOUNTRYCODE;DDEPOT;BEGINPOSTCODE;ENDPOSTCODE;SOCODES;SOASCODES;PRIORITY;OSORT;;',
+    '#DEF:GEOROUTING:DEPOTS;GEOPOSTDEPOTNUMBER;DEPOTSTR;IATALIKECODE;GROUPID;COMPANYNAME;COMPANYNAME2;STREET;PROPNUM;ADDRESS2;ADDRESS3;FLOOR;BUILDING;COUNTRYCODE;STATE;POSTCODE;CITYNAME;PHONE;FAX;MAIL;WEB;BUCODE;;',
+    '#DEF:GEOROUTING:BUSINESSUNIT;BUALPHASTR;BUCODE;BUNAME;BUDEFAULTCOUNTRY;;',
+    'VERSION;26120701;20261207;20261231;3;',
+    'VERSION;26129901;20991231;20991231;4;',
+    'COUNT;CUSTOMERROUTE;3;',
+    'COUNTRY;DE;276;DEU;DE;0;NNNNN;',
+    'COUNTRY;AT;040;AUT;DE;0;NNNN;',
+    'SOCODE;101;CL;;;N;',
+    'SOCODE;327;HOME;P;;N;',
+    'CUSTOMERROUTE;001;DE;;80000;87999;101,327;;10;0182;A1;;R52;',
+    'CUSTOMERROUTE;001;DE;;80331;80331;327;;20;0183;B2;;R07;',
+    'CUSTOMERROUTE;001;DE;;;;;;0;0100;;;X;',
+    'CUSTOMERR3OSORT;D0163;DE;0182;;;;;5;OS14;',
+    'CUSTOMERR3OSORT;;DE;;;;;;1;OS99;',
+    'DEPOTS;0163;163;NUE;;DPD Depot Nürnberg;;Hafenstr.;5;;;;;DE;;90451;Nürnberg;;;;;001;',
+    'DEPOTS;0182;182;MUC;;DPD Depot Aschheim;;;;;;;;DE;;85609;Aschheim;;;;;001;',
+    'DEPOTS;0183;183;MUC;;DPD Depot München;;;;;;;;DE;;80000;München;;;;;001;',
+    'BUSINESSUNIT;DPD;001;DPD Deutschland;DE;',
+    '#END;',
+  ].join('\r\n') + '\r\n';
+  const info = routing.importRouting(zip({ bu_customerfile_26120701_B001_11324135224: Buffer.from(file, 'utf8').toString('latin1') }));
+  assert.equal(info.format, 'georouting');
+  assert.equal(info.routes, 3);
+  assert.equal(info.version, '26120701');
+  const r = routing.route({ sendingDepot: '0163', serviceCode: '101', country: 'DE', postalCode: '80331', shipDate: '2026-12-10' });
+  assert.equal(r.dDepot, '0182');
+  assert.equal(r.dSort, 'R52');
+  assert.equal(r.oSort, 'OS14');
+  assert.equal(r.barcodeId, 3);
+  assert.equal(r.countryNum, '276');
+  assert.equal(r.serviceText, 'CL');
+  const home = routing.route({ sendingDepot: '0163', serviceCode: '327', country: 'DE', postalCode: '80331', shipDate: '2026-12-10' });
+  assert.equal(home.dDepot, '0183', 'höhere Priorität gewinnt');
+  assert.equal(home.oSort, 'OS99', 'O-Sort-Regel ohne Routingort');
+  assert.equal(routing.route({ sendingDepot: '0163', serviceCode: '101', country: 'DE', postalCode: '10115', shipDate: '2026-12-10' }).dDepot, '0100', 'Standardroute ohne PLZ-Bereich');
+  assert.throws(() => routing.route({ sendingDepot: '0163', serviceCode: '101', country: 'AT', postalCode: '1010', shipDate: '2026-12-10' }), /keine Route/);
+  assert.equal(db.q.get("SELECT name1 FROM dpd_depots WHERE depot = '0163'").name1, 'DPD Depot Nürnberg');
+});

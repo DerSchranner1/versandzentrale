@@ -3,6 +3,7 @@ import path from 'node:path';
 import { q, tx, getSetting, setSetting } from '../../db.js';
 import { unzip } from '../../zip.js';
 import { CarrierError } from '../http.js';
+import { isGeoRouting, importGeoRouting, geoRoute } from './georouting.js';
 
 const COLUMNS = {
   ROUTES: ['DestinationCountry', 'BeginPostCode', 'EndPostCode', 'ServiceCodes', 'RoutingPlaces', 'SendingDate', 'O-Sort', 'D-Depot', 'GroupingPriority', 'D-Sort', 'BarcodeID'],
@@ -96,6 +97,8 @@ function classify(head, fileName) {
  */
 export function importRouting(input, extra = {}) {
   const files = collectFiles(input);
+  // neues GeoRouting-Format (eine Datei mit #DEF:GEOROUTING:…-Satzarten) – so liefert der DPD-Verteiler seit 2023
+  for (const buf of Object.values(files)) if (isGeoRouting(buf)) return importGeoRouting(buf, extra);
   const byName = {};
   const seen = [];
   for (const [name, buf] of Object.entries(files)) {
@@ -128,7 +131,8 @@ export function importRouting(input, extra = {}) {
     for (const d of toObjects(t.DEPOTS, 'DEPOTS')) q.run('INSERT OR REPLACE INTO dpd_depots (depot, iata, groups, name1, name2, address1, address2, postcode, city, country, phone, fax, mail, web) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
       d.GeoPostDepotNumber, d.IATALikeCode, d.GroupID, d.Name1, d.Name2, d.Address1, d.Address2, d.PostCode, d.CityName, d['ISO-Alpha2CountryCode'], d.Phone, d.Fax, d.Mail, d.WEB);
   });
-  const info = { version: t.ROUTES.meta.version || '', expiration: t.ROUTES.meta.expiration || '', importedAt: new Date().toISOString(), routes: routes.length, services: t.SERVICE.rows.length, countries: t.COUNTRY.rows.length, depots: t.DEPOTS.rows.length, source: 'Datei', ...extra };
+  q.exec('DELETE FROM dpd_geo_routes; DELETE FROM dpd_geo_osort; DELETE FROM dpd_bu; DELETE FROM dpd_network;');
+  const info = { format: 'bic7', version: t.ROUTES.meta.version || '', expiration: t.ROUTES.meta.expiration || '', importedAt: new Date().toISOString(), routes: routes.length, services: t.SERVICE.rows.length, countries: t.COUNTRY.rows.length, depots: t.DEPOTS.rows.length, source: 'Datei', ...extra };
   setSetting('dpd_routing', info);
   return info;
 }
@@ -176,9 +180,10 @@ function placeMatch(list, depot, country, groups) {
  * Route ermitteln (Abschnitt 3.7/3.8 der Spezifikation).
  * @returns {{ dDepot, oSort, dSort, groupingPriority, barcodeId, iata, lot, serviceText, serviceMark, countryNum, version }}
  */
-export function route({ sendingDepot, serviceCode, country, postalCode }) {
+export function route({ sendingDepot, serviceCode, country, postalCode, shipDate }) {
   const info = routingInfo();
-  if (!info) throw new CarrierError('DPD-Routendatenbank fehlt – unter Einstellungen → Frachtführer-Konten → „DPD-Routendatenbank“ importieren');
+  if (!info) throw new CarrierError('DPD-Routendatenbank fehlt – unter Einstellungen → Offline & EDI → „DPD-Routendatenbank“ importieren');
+  if (info.format === 'georouting') return geoRoute(info, { sendingDepot, serviceCode, country, postalCode, shipDate });
   const cc = String(country || '').toUpperCase();
   const cRow = q.get('SELECT * FROM dpd_countries WHERE a2 = ?', cc);
   if (!cRow) throw new CarrierError(`DPD: Zielland ${cc} nicht in der Routendatenbank`);

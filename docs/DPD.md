@@ -42,6 +42,10 @@ Alle offenen Offline-Sendungen des Kontos gehen in eine Datei `MPSEXPDATA_<DELIS
 
 Für die Statusabfrage nutzt versandzentrale den ParcelLifeCycleService. Dafür braucht auch ein Offline-Konto DELIS-ID und Passwort.
 
-## Routendatenbank vom DPD-Verteiler
+## Routendatenbank vom DPD-Verteiler (GeoRouting)
 
-Der automatische Abruf (esolutions.dpd.com) liefert ein ZIP mit **einer** Datei `bu_customerfile_<Version>_…`. Darin stehen alle Tabellen hintereinander, jede mit eigenem Kopf `#Filename: ROUTES`, `#Filename: SERVICE` usw. versandzentrale zerlegt die Datei an diesen Köpfen; Einzeldateien (ROUTES, SERVICE, COUNTRY, DEPOTS) im ZIP gehen weiterhin. Klappt der Import nicht, nennt die Fehlermeldung die gefundenen Abschnitte und den Dateianfang.
+Der automatische Abruf (esolutions.dpd.com) liefert ein ZIP mit einer Datei `bu_customerfile_<Version>_B001_…` im **GeoRouting-Format** der DPDgroup (Pflicht seit 2023): Kopf `#FILE;…`, `#VERSION;…`, je Satzart eine Zeile `#DEF:GEOROUTING:<SATZART>;FELD;…;;`, danach Datenzeilen `<SATZART>;wert;…;`.
+
+versandzentrale liest daraus VERSION (Gültigkeit, Barcode-ID), COUNTRY, SOCODE (Servicecodes = „Servicecode“ im Konto), CUSTOMERROUTE (D-Depot, D-Sort, S-Sort nach Priorität), CUSTOMERR3OSORT (O-Sort je Routingort D/B/C), DEPOTS, BUSINESSUNIT und NETWORK; andere Satzarten werden übersprungen. Ermittelt wird die Route wie in der Spezifikation: gültige Version zum Versanddatum → Land → PLZ → Service → Zielroute mit höchster Priorität → O-Sort. Die alte BIC7-Datenbank (Einzeldateien ROUTES, SERVICE, COUNTRY, DEPOTS oder eine Datei mit `#Filename:`-Abschnitten) wird weiterhin erkannt.
+
+Von Hand einspielen: am besten das ZIP von DPD hochladen (Grenze 64 MB je Upload).

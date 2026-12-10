@@ -212,7 +212,7 @@ async function createOffline(ctx, s, { labelSpec, trackingNumbers } = {}) {
   const c = cfg(account);
   if (!/^\d{4}$/.test(String(c.sendingDepot || ''))) throw new CarrierError('DPD-Konto: Versanddepot (4-stellig) fehlt');
   const code = serviceCode(c, s);
-  const r = route({ sendingDepot: c.sendingDepot, serviceCode: code, country: s.consignee.country, postalCode: s.consignee.postalCode });
+  const r = route({ sendingDepot: c.sendingDepot, serviceCode: code, country: s.consignee.country, postalCode: s.consignee.postalCode, shipDate: s.shipDate });
   const numbers = s.parcels.map((_, i) => {
     if (trackingNumbers?.[i]) return trackingNumbers[i];
     const n = nextNumber(account.id, 'DPD Paketnummern');
@@ -225,7 +225,7 @@ async function createOffline(ctx, s, { labelSpec, trackingNumbers } = {}) {
   const warnings = [];
   if (r.ambiguous) warnings.push({ message: 'DPD-Routendatenbank liefert mehrere Routen – erste verwendet', level: 'warning' });
   if (routingInfo()?.expired) warnings.push({ message: 'DPD-Routendatenbank ist abgelaufen – bitte aktualisieren', level: 'warning' });
-  const routeData = { dDepot: r.dDepot, oSort: r.oSort, dSort: r.dSort, lot: r.lot, version: r.version, barcodeId: r.barcodeId, serviceText: r.serviceText, serviceMark: r.serviceMark, countryNum: r.countryNum, countryA2: r.countryA2, groupingPriority: r.groupingPriority };
+  const routeData = { dDepot: r.dDepot, dDepotStr: r.dDepotStr, sSort: r.sSort, oSort: r.oSort, dSort: r.dSort, lot: r.lot, version: r.version, barcodeId: r.barcodeId, serviceText: r.serviceText, serviceMark: r.serviceMark, countryNum: r.countryNum, countryA2: r.countryA2, groupingPriority: r.groupingPriority };
   return {
     parcels: numbers.map((no, i) => ({ trackingNumber: no, routingCode: `${r.countryA2}-${r.dDepot} ${r.dSort || ''}`.trim(), carrierData: { check: mod3736(no), barcode: models[i].barcode.data.slice(1) } })),
     documents: render(models, labelSpec),
