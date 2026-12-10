@@ -6,7 +6,7 @@ import { q, json, getSetting, setSetting, backup } from '../db.js';
 import { HttpError, badRequest, sendBuffer } from '../http.js';
 import { hashPassword } from '../crypto.js';
 import { validatePassword, createApiKey, createAgent } from '../auth.js';
-import { config } from '../config.js';
+import { config, ROOT } from '../config.js';
 import { getCarrier, impl } from '../carriers/index.js';
 import { listClients, clientRow, listAccounts, saveAccount, loadAccount, stationRow } from '../services/masterdata.js';
 import { ctxFor } from '../services/shipments.js';
@@ -15,10 +15,12 @@ import { listRates, saveRate } from '../services/rates.js';
 import { getMailSettings, saveMailSettings, sendMail } from '../services/mail.js';
 import { hasPdftoppm } from '../docs/zpl.js';
 import { audit } from '../log.js';
+import { setupStatus } from '../services/setup.js';
 import { str } from '../util.js';
 import { listRanges, saveRange } from '../services/numbers.js';
 import { importRouting, routingInfo } from '../carriers/dpd/routing.js';
 import { checkRoutingUpdate, autoSettings, autoState, saveAutoSettings, dpdOfflineInUse, DEFAULT_URL } from '../carriers/dpd/routing-update.js';
+import { markAccountCheck } from '../services/masterdata.js';
 import { listTransfers, getTransfer, sendTransfer, testSftp, sendPendingTransfers } from '../services/transfers.js';
 import { alertSettings, testAlertMail, checkRangeAlerts, checkRoutingAlert } from '../services/alerts-checks.js';
 import { resolveAlert } from '../services/alerts.js';
@@ -67,6 +69,7 @@ export function registerAdmin(r) {
     const cfg = { ...(acc?.config || {}), ...(acc?.secrets || {}), ...given };
     if (body.ignoreHostKey) delete cfg.sftpHostKey;
     const r = await testSftp(cfg, { writeTest: !!body.writeTest });
+    if (id) markAccountCheck(id, 'transfer', r.ok, r.ok ? `${r.steps.length} Schritte in Ordnung` : r.steps.at(-1)?.text);
     audit(user, 'sftp.test', 'account', id || null, { host: cfg.sftpHost, ok: r.ok });
     return r;
   };
@@ -80,11 +83,31 @@ export function registerAdmin(r) {
   });
   r.post('/api/v1/admin/accounts/:id/test', A, async ({ params }) => {
     const acc = loadAccount(+params.id);
-    try { return await impl(acc).testConnection(ctxFor(acc)); }
-    catch (e) { return { ok: false, message: e.message }; }
+    let r;
+    try { r = await impl(acc).testConnection(ctxFor(acc)); }
+    catch (e) { r = { ok: false, message: e.message }; }
+    markAccountCheck(acc.id, 'connection', r.ok, r.message);
+    return r;
   });
 
   // --- Drucker ------------------------------------------------------------------
+  // Datei-Drucker: zuletzt geschriebene Dateien ansehen/herunterladen (z. B. im ZPL-Viewer öffnen)
+  const outDir = (id) => { const p = q.get('SELECT driver, config FROM printers WHERE id = ?', id); const d = p && p.driver === 'file' ? json(p.config, {}).directory : null; if (!d) throw new HttpError(404, 'Kein Datei-Drucker'); return d; };
+  r.get('/api/v1/admin/printers/:id/output', A, ({ params }) => {
+    const d = outDir(+params.id);
+    if (!fs.existsSync(d)) return { directory: d, files: [] };
+    const files = fs.readdirSync(d).filter(n => !n.startsWith('.')).map(n => { const st = fs.statSync(path.join(d, n)); return { name: n, size: st.size, time: st.mtime.toISOString() }; })
+      .sort((a, b) => b.time.localeCompare(a.time)).slice(0, 30);
+    return { directory: d, files };
+  });
+  r.get('/api/v1/admin/printers/:id/output/:name', A, ({ params, res }) => {
+    const d = outDir(+params.id);
+    const name = path.basename(String(params.name));
+    const f = path.join(d, name);
+    if (!fs.existsSync(f)) throw new HttpError(404, 'Datei nicht gefunden');
+    sendBuffer(res, fs.readFileSync(f), name.endsWith('.pdf') ? 'application/pdf' : 'text/plain; charset=utf-8', name, false);
+  });
+
   r.get('/api/v1/admin/printers', A, () => q.all('SELECT p.*, a.name AS agent_name FROM printers p LEFT JOIN print_agents a ON a.id = p.agent_id ORDER BY p.name').map(p => ({ ...p, config: json(p.config, {}) })));
   const printerData = (b) => {
     if (!str(b.name)) throw badRequest('Name fehlt');
@@ -174,6 +197,7 @@ export function registerAdmin(r) {
       pod: { enabled: getSetting('podEnabled', true), intervalHours: getSetting('podIntervalHours', 3), firstCheckHours: getSetting('podFirstCheckHours', 2), maxDays: getSetting('podMaxDays', 30), batch: getSetting('podBatch', 50) },
       fcc: { tolerance: getSetting('fccTolerance', { abs: 0.05, percent: 1 }), fuelSurcharges: getSetting('fuelSurcharges', {}) },
       alerts: alertSettings(),
+      shipMask: { addressTypeButtons: false, ...getSetting('shipMask', {}) },
     };
   });
   r.put('/api/v1/admin/settings', A, ({ user, body }) => {
@@ -183,6 +207,7 @@ export function registerAdmin(r) {
       setSetting('documentRetentionDays', Math.max(7, Number(body.general.documentRetentionDays) || 180));
     }
     if (body.scale) setSetting('scale', body.scale);
+    if (body.shipMask) setSetting('shipMask', { addressTypeButtons: body.shipMask.addressTypeButtons === true });
     if (body.hotfolder) {
       const hf = { ...body.hotfolder };
       if (hf.directory) hf.directory = path.resolve(hf.directory);
@@ -256,22 +281,24 @@ export function registerAdmin(r) {
   r.post('/api/v1/admin/transfers/:id/send', A, async ({ user, params }) => { audit(user, 'edi.senden', 'transfer', params.id); return sendTransfer(+params.id); });
 
   // --- Schnittstellen zum Labeldruck (Datenbank, Hotfolder) -----------------------
-  r.get('/api/v1/admin/interfaces', A, () => ({ list: ifc.listInterfaces(), drivers: ifc.DRIVERS, defaults: { database: ifc.DB_DEFAULTS, hotfolder: { ...ifc.HOTFOLDER_DEFAULTS, directory: config.hotfolder } } }));
+  r.get('/api/v1/admin/interfaces', A, () => ({ list: ifc.listInterfaces(), drivers: ifc.DRIVERS, defaults: { database: ifc.DB_DEFAULTS, hotfolder: { ...ifc.HOTFOLDER_DEFAULTS, directory: config.hotfolder }, lookup: ifc.LOOKUP_DEFAULTS } }));
   r.get('/api/v1/admin/interfaces/template', A, ({ query }) => ({ sql: ifc.tableTemplate(query.driver || 'mssql', query.table || 'vz_versandauftraege') }));
   r.post('/api/v1/admin/interfaces', A, ({ user, body }) => ifc.saveInterface(body, null, user));
   r.put('/api/v1/admin/interfaces/:id', A, ({ user, params, body }) => ifc.saveInterface(body, +params.id, user));
   r.delete('/api/v1/admin/interfaces/:id', A, ({ user, params }) => ifc.deleteInterface(+params.id, user));
-  r.post('/api/v1/admin/interfaces/:id/test', A, ({ params }) => ifc.testInterface(+params.id));
+  r.post('/api/v1/admin/interfaces/:id/test', A, ({ params, body }) => ifc.testInterface(+params.id, { reference: body?.reference }));
   r.post('/api/v1/admin/interfaces/:id/run', A, ({ params }) => ifc.runInterface(+params.id, { force: true }));
   r.get('/api/v1/admin/interfaces/:id/log', A, ({ params, query }) => ifc.interfaceLog(+params.id, +query.limit || 200));
 
   // --- System -------------------------------------------------------------------
+  r.get('/api/v1/admin/setup', A, () => setupStatus());
   r.get('/api/v1/admin/system', A, async () => {
     const dbSize = (() => { try { return fs.statSync(config.dbFile).size; } catch { return 0; } })();
     const counts = Object.fromEntries(['shipments', 'parcels', 'documents', 'app_log', 'comm_log', 'audit_log', 'orders', 'addresses'].map(t => [t, q.get(`SELECT COUNT(*) AS n FROM ${t}`).n]));
     return {
       node: process.version, platform: `${os.type()} ${os.release()}`, hostname: os.hostname(), uptimeSec: Math.round(process.uptime()),
       dataDir: config.dataDir, dbSize, counts, pdftoppm: await hasPdftoppm(), memoryMb: Math.round(process.memoryUsage().rss / 1048576),
+      version: readVersion(), schema: q.get('PRAGMA user_version').user_version, programDir: ROOT, commit: gitCommit(),
     };
   });
   r.get('/api/v1/admin/backup', A, ({ user, res }) => {
@@ -282,4 +309,22 @@ export function registerAdmin(r) {
     audit(user, 'backup', 'system');
     sendBuffer(res, buf, 'application/vnd.sqlite3', `versandzentrale-${new Date().toISOString().slice(0, 10)}.db`, false);
   });
+}
+
+function readVersion() {
+  try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version; } catch { return null; }
+}
+/** Aktueller Git-Stand des Programmordners (ohne git aufzurufen) – für die Upgrade-Hilfe */
+function gitCommit() {
+  try {
+    const head = fs.readFileSync(path.join(ROOT, '.git', 'HEAD'), 'utf8').trim();
+    if (!head.startsWith('ref:')) return { hash: head.slice(0, 7) };
+    const ref = head.slice(4).trim();
+    let hash = null;
+    try { hash = fs.readFileSync(path.join(ROOT, '.git', ref), 'utf8').trim(); } catch {
+      const packed = fs.readFileSync(path.join(ROOT, '.git', 'packed-refs'), 'utf8').split('\n').find(l => l.endsWith(' ' + ref));
+      hash = packed?.split(' ')[0] || null;
+    }
+    return { branch: ref.replace('refs/heads/', ''), hash: hash?.slice(0, 7) || null };
+  } catch { return null; }
 }

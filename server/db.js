@@ -501,6 +501,34 @@ const MIGRATIONS = [
   ALTER TABLE transfers ADD COLUMN next_attempt_at TEXT;
   ALTER TABLE transfers ADD COLUMN target TEXT;
   `,
+  // 5: Status „zuletzt erfolgreich“ für Drucker und Frachtführer-Konten (Test oder echter Betrieb)
+  `
+  ALTER TABLE printers ADD COLUMN last_ok_at TEXT;
+  UPDATE printers SET last_ok_at = last_used WHERE last_status = 'ok';
+  ALTER TABLE carrier_accounts ADD COLUMN last_ok_at TEXT;
+  ALTER TABLE carrier_accounts ADD COLUMN last_error_at TEXT;
+  ALTER TABLE carrier_accounts ADD COLUMN last_error TEXT;
+  ALTER TABLE carrier_accounts ADD COLUMN last_check TEXT;
+  ALTER TABLE carrier_accounts ADD COLUMN transfer_check TEXT;
+
+  -- Schnittstellenart „lookup“: Auftrag beim Scannen der Referenz im ERP abfragen
+  CREATE TABLE interfaces_new (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('database','hotfolder','lookup')),
+    name TEXT NOT NULL,
+    config TEXT NOT NULL DEFAULT '{}',
+    secrets TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    last_run TEXT, last_status TEXT, last_message TEXT,
+    processed_count INTEGER NOT NULL DEFAULT 0,
+    error_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT
+  );
+  INSERT INTO interfaces_new SELECT * FROM interfaces;
+  DROP TABLE interfaces;
+  ALTER TABLE interfaces_new RENAME TO interfaces;
+  `,
 ];
 
 function norm(v) {

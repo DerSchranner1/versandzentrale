@@ -2,7 +2,7 @@
 
 Basis-URL: `http(s)://<server>/api/v1` · JSON · UTF-8
 
-**Anmeldung für Fremdsysteme:** API-Schlüssel unter *Einstellungen → Schnittstellen* anlegen und mitschicken:
+**Anmeldung für Fremdsysteme:** API-Schlüssel unter *Einstellungen → Schnittstellen* anlegen (geführt: *Einstellungen → Einrichtung → Assistent: API-Schlüssel* – mit Test und Zugangsblatt für den ERP-Partner) und mitschicken:
 
 ```
 X-API-Key: vz_…            oder            Authorization: Bearer vz_…
@@ -67,7 +67,8 @@ Die Services je Frachtführer und Produkt liefert `GET /carriers`.
 | `GET /documents/{id}/content` | Etikett/Dokument (PDF, ZPL, PNG); `?download=1` als Anhang |
 | `POST /rates/quote` | Preisvergleich `{ consignee: { country, postalCode }, parcels: [{ weight }], services }` |
 | `POST /orders` | Aufträge anlegen/aktualisieren: einzelner Auftrag, `{ "items": [...] }` oder `{ "csv": "…" }` |
-| `GET /orders/lookup?reference=` | Auftrag zur Referenz (wie der Scan in der Versandmaske) |
+| `GET /orders/lookup?reference=` | Auftrag zur Referenz (wie der Scan in der Versandmaske); ist er unbekannt, wird ein eingerichteter Auftragsabruf im ERP gefragt – siehe [AUFTRAGSUEBERNAHME.md](AUFTRAGSUEBERNAHME.md) |
+| `GET /help`, `GET /help/{name}` | Hilfeseiten (Markdown) wie unter *Hilfe & Doku* |
 | `GET /dayclose` | offene Sendungen je Konto |
 | `POST /dayclose` | Tagesabschluss `{ "accountIds": [1, 2] }` |
 | `GET /carriers` | Frachtführer, Produkte, Services |

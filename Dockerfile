@@ -12,6 +12,8 @@ COPY server ./server
 COPY shared ./shared
 COPY public ./public
 COPY agent ./agent
+COPY docs ./docs
+COPY README.md ./
 
 RUN mkdir -p /data && chown node:node /data
 VOLUME ["/data"]

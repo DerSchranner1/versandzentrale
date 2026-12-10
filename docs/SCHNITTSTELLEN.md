@@ -1,6 +1,6 @@
 # Schnittstellen zum Labeldruck
 
-Fremdsysteme (ERP, WMS, Shop) können Sendungen auf vier Wegen an versandzentrale geben. Alle laufen durch dieselbe Prüfung wie die Versandmaske, nutzen die Preis- und Frachtführerwahl und landen in Sendungsliste, Tagesabschluss und Statistik (Quelle *api*, *hotfolder*, *datenbank*).
+Fremdsysteme (ERP, WMS, Shop) können Sendungen und Aufträge auf fünf Wegen an versandzentrale geben. Alle laufen durch dieselbe Prüfung wie die Versandmaske, nutzen die Preis- und Frachtführerwahl und landen in Sendungsliste, Tagesabschluss und Statistik (Quelle *api*, *hotfolder*, *datenbank*).
 
 | Weg | Geeignet für | Einrichtung |
 |---|---|---|
@@ -8,6 +8,9 @@ Fremdsysteme (ERP, WMS, Shop) können Sendungen auf vier Wegen an versandzentral
 | Label-API (ZPL/PDF/CSV) | Systeme, die das Etikett selbst drucken oder nur CSV können | wie REST |
 | Hotfolder | Systeme, die Dateien ablegen können | *Schnittstellen → Labeldruck-Schnittstellen → Hotfolder* |
 | Datenbank-Tabelle | ERP/WMS mit eigener Datenbank, ohne HTTP | *Schnittstellen → Labeldruck-Schnittstellen → Datenbank* |
+| Auftragsabruf beim Scannen | Versandmaske soll den Auftrag erst beim Scan live im ERP holen (HTTP oder SQL) | *Schnittstellen → Labeldruck-Schnittstellen → Auftragsabruf* |
+
+Für die **Versandmaske (Referenz scannen)** und das **Standard-Mapping zum Weitergeben an Kunden** siehe [AUFTRAGSUEBERNAHME.md](AUFTRAGSUEBERNAHME.md).
 
 ## CSV-Spalten
 

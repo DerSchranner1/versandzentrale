@@ -36,18 +36,41 @@ function toObjects(table, name) {
   return table.rows.map(r => Object.fromEntries(cols.map((c, i) => [c, r[i] ?? ''])));
 }
 
+/** Dateien aus ZIP (auch verschachtelt) bzw. Objekt { name: Buffer } einsammeln */
+function collectFiles(input, prefix = '', depth = 0) {
+  const raw = Buffer.isBuffer(input) ? unzip(input) : input;
+  const out = {};
+  for (const [name, buf] of Object.entries(raw)) {
+    if (!buf?.length || name.endsWith('/')) continue;
+    if (depth < 2 && /\.zip$/i.test(name) && buf.readUInt32LE(0) === 0x04034b50) Object.assign(out, collectFiles(buf, `${prefix}${name}/`, depth + 1));
+    else out[`${prefix}${name}`] = buf;
+  }
+  return out;
+}
+
 /**
  * Importiert die Routendatenbank. files: { DATEINAME: Buffer } oder eine ZIP-Datei (GeoRouteDB_R*.zip).
  */
 export function importRouting(input, extra = {}) {
-  let files = input;
-  if (Buffer.isBuffer(input)) files = unzip(input);
+  const files = collectFiles(input);
   const byName = {};
+  // 1. nach Dateiname: ROUTES, ROUTES.txt, ROUTES_26120701.txt, GeoRouting/ROUTES … (SERVICEINFO ist nicht SERVICE)
   for (const [name, buf] of Object.entries(files)) {
-    const base = path.basename(name).toUpperCase().replace(/\.(TXT|CSV|DAT)$/, '');
-    if (COLUMNS[base]) byName[base] = buf.toString('latin1');
+    const tokens = path.basename(name).toUpperCase().replace(/\.[A-Z0-9]{1,4}$/, '').split(/[^A-Z]+/).filter(Boolean);
+    for (const k of Object.keys(COLUMNS)) if (!byName[k] && tokens.includes(k)) byName[k] = buf.toString('latin1');
   }
-  for (const req of ['ROUTES', 'SERVICE', 'COUNTRY', 'DEPOTS']) if (!byName[req]) throw new CarrierError(`Routendatenbank unvollständig: Datei ${req} fehlt`);
+  // 2. nach Inhalt (Feldnamen in der Kopfzeile), falls DPD die Dateien anders benennt
+  for (const [, buf] of Object.entries(files)) {
+    const head = buf.subarray(0, 4000).toString('latin1');
+    const kind = /DestinationCountry\s*\|\s*BeginPostCode/i.test(head) ? 'ROUTES' : /ServiceCode\s*\|\s*ServiceText/i.test(head) ? 'SERVICE'
+      : /ISO-NumCountryCode|ISO-Alpha3CountryCode/i.test(head) && !/GeoPostDepot/i.test(head) ? 'COUNTRY' : /GeoPostDepotNumber/i.test(head) ? 'DEPOTS' : null;
+    if (kind && !byName[kind]) byName[kind] = buf.toString('latin1');
+  }
+  const missing = ['ROUTES', 'SERVICE', 'COUNTRY', 'DEPOTS'].filter(k => !byName[k]);
+  if (missing.length) {
+    const list = Object.entries(files).slice(0, 20).map(([n, b]) => `${n} (${Math.round(b.length / 1024)} KB)`).join(', ');
+    throw new CarrierError(`Routendatenbank unvollständig: ${missing.join(', ')} nicht gefunden. Enthalten: ${list || 'keine Dateien'}`);
+  }
   const t = Object.fromEntries(Object.entries(byName).map(([k, v]) => [k, parseTable(v)]));
   const routes = toObjects(t.ROUTES, 'ROUTES');
   tx(() => {

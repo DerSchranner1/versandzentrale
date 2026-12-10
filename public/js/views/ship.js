@@ -147,7 +147,10 @@ export function render(root) {
     const c = draft.consignee;
     const allowed = typesAllowed();
     if (!allowed.includes(c.type)) c.type = 'address';
-    const typeSeg = allowed.length > 1 ? h('div.seg.addr-type', ADDR_TYPES.filter(([t]) => allowed.includes(t)).map(([t, l]) =>
+    // Adressart-Knöpfe nur, wenn in den Einstellungen gewünscht – sonst reicht die Erkennung („Packstation 123“ in die Straße)
+    const showTypeButtons = !!state.meta.settings?.shipMask?.addressTypeButtons;
+    const typeSeg = !showTypeButtons ? (c.type !== 'address' && !pickupNote ? h('div.row.small', { style: { marginBottom: '8px' } }, h(`span.tag.info`, ADDR_TYPES.find(t => t[0] === c.type)?.[1]), h('button.btn.sm.ghost', { type: 'button', onclick: () => { c.type = 'address'; renderConsignee(); onChange(); } }, 'zur Hausadresse')) : null)
+      : allowed.length > 1 ? h('div.seg.addr-type', ADDR_TYPES.filter(([t]) => allowed.includes(t)).map(([t, l]) =>
       h(`button${c.type === t ? '.on' : ''}`, { type: 'button', title: t === 'address' ? 'Tipp: „Packstation 123“ einfach in die Straße schreiben – wird erkannt' : '', onclick: () => { c.type = t; pickupNote = null; renderConsignee(); onChange(); } }, l))) : null;
 
     const name1 = inp('consignee.name1', { placeholder: 'Name oder Firma – Adressbuch-Suche ab 2 Zeichen' });

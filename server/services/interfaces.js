@@ -1,6 +1,8 @@
 // Schnittstellen zum Labeldruck aus Fremdsystemen (ERP, WMS, Shop):
 //   database  – Auftragstabelle in einer Datenbank: neue Zeilen werden versendet/gedruckt, Ergebnis wird zurückgeschrieben
 //   hotfolder – CSV-/JSON-Dateien in einem Verzeichnis, Ergebnisdatei (und auf Wunsch Etikettdateien) zurück
+//   lookup    – Auftragsabruf beim Scannen: findet die Versandmaske keinen Auftrag zur Referenz, wird das ERP live gefragt
+//               (HTTP-Abruf mit {reference} in der URL oder SQL-Abfrage mit :reference) und der Auftrag übernommen
 // Die REST-API (POST /api/v1/labels, /api/v1/labels/csv) liegt in api/core.js.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,11 +24,16 @@ export const DB_DEFAULTS = {
   mode: 'ship', print: true, intervalSec: 30, batchSize: 20, labelFormat: '',
 };
 export const HOTFOLDER_DEFAULTS = { directory: '', mode: 'ship', print: true, encoding: 'utf8', writeLabels: false, intervalSec: 10, mapping: {} };
+export const LOOKUP_DEFAULTS = {
+  source: 'http', url: '', authHeader: 'Authorization', authPrefix: 'Bearer ', timeoutMs: 5000, dataPath: '',
+  driver: 'sqlite', query: '', mapping: {},
+};
+const DEFAULTS = { database: DB_DEFAULTS, hotfolder: HOTFOLDER_DEFAULTS, lookup: LOOKUP_DEFAULTS };
 
 export function interfaceRow(r, withSecrets = false) {
   if (!r) return null;
   const secrets = r.secrets ? decrypt(r.secrets) : {};
-  const defaults = r.kind === 'database' ? DB_DEFAULTS : HOTFOLDER_DEFAULTS;
+  const defaults = DEFAULTS[r.kind] || {};
   const cfg = { ...defaults, ...json(r.config, {}) };
   if (r.kind === 'database') cfg.writeBack = { ...DB_DEFAULTS.writeBack, ...(json(r.config, {}).writeBack || {}) };
   return {
@@ -44,7 +51,7 @@ export function getInterface(id, withSecrets = false) {
 }
 
 export function saveInterface(d, id = null, user) {
-  if (!['database', 'hotfolder'].includes(d.kind)) throw new HttpError(400, 'Art muss „database“ oder „hotfolder“ sein');
+  if (!['database', 'hotfolder', 'lookup'].includes(d.kind)) throw new HttpError(400, 'Art muss „database“, „hotfolder“ oder „lookup“ sein');
   const name = String(d.name || '').trim().slice(0, 80);
   if (!name) throw new HttpError(400, 'Name fehlt');
   const c = { ...(d.config || {}) };
@@ -56,6 +63,23 @@ export function saveInterface(d, id = null, user) {
     if (c.selectSql && !/^\s*select\b/i.test(c.selectSql)) throw new HttpError(400, 'Eigene Abfrage muss mit SELECT beginnen');
     if (c.driver === 'sqlite' && !c.file) throw new HttpError(400, 'Pfad der SQLite-Datei fehlt');
     if (c.driver !== 'sqlite' && !c.host) throw new HttpError(400, 'Server (Host) fehlt');
+  } else if (d.kind === 'lookup') {
+    for (const v of Object.values(c.mapping || {})) if (v && !/^[\w .-]+$/.test(v)) throw new HttpError(400, `Ungültiger Feldname in der Zuordnung: ${v}`);
+    if (c.source === 'sql') {
+      if (!DRIVERS[c.driver]) throw new HttpError(400, 'Datenbanktreiber wählen');
+      if (!/^\s*select\b/i.test(c.query || '')) throw new HttpError(400, 'Abfrage muss mit SELECT beginnen');
+      if (!/:reference\b/.test(c.query)) throw new HttpError(400, 'Abfrage braucht den Platzhalter :reference');
+      if (/;\s*\S/.test(c.query)) throw new HttpError(400, 'Nur eine einzelne SELECT-Abfrage erlaubt');
+      if (c.driver === 'sqlite' && !c.file) throw new HttpError(400, 'Pfad der SQLite-Datei fehlt');
+      if (c.driver !== 'sqlite' && !c.host) throw new HttpError(400, 'Server (Host) fehlt');
+    } else {
+      c.source = 'http';
+      let u;
+      try { u = new URL(String(c.url || '').replace('{reference}', 'TEST')); } catch { throw new HttpError(400, 'URL ungültig'); }
+      if (!/^https?:$/.test(u.protocol)) throw new HttpError(400, 'URL muss mit http:// oder https:// beginnen');
+      if (!String(c.url).includes('{reference}')) throw new HttpError(400, 'URL braucht den Platzhalter {reference}');
+    }
+    c.timeoutMs = Math.min(30000, Math.max(500, Number(c.timeoutMs) || 5000));
   } else {
     if (!c.directory) throw new HttpError(400, 'Verzeichnis fehlt');
     c.directory = path.resolve(c.directory);
@@ -244,6 +268,7 @@ export async function runInterface(id, { force = false } = {}) {
   running.add(id);
   lastRun.set(id, Date.now());
   try {
+    if (iface.kind === 'lookup') return { message: 'Auftragsabruf läuft beim Scannen, nicht zeitgesteuert – „Verbindung testen“ mit einer Referenz nutzen' };
     return iface.kind === 'database' ? await runDatabase(iface) : await runHotfolder(iface);
   } catch (e) {
     finishRun(id, 'error', e.message, 0, 0);
@@ -255,7 +280,7 @@ export async function runInterface(id, { force = false } = {}) {
 
 /** Zeitplaner: fällige Schnittstellen nacheinander ausführen */
 export async function runInterfaces() {
-  for (const r of q.all('SELECT id, config FROM interfaces WHERE active = 1')) {
+  for (const r of q.all("SELECT id, config FROM interfaces WHERE active = 1 AND kind != 'lookup'")) {
     const every = Math.max(5, Number(json(r.config, {}).intervalSec) || 30) * 1000;
     if (Date.now() - (lastRun.get(r.id) || 0) < every) continue;
     await runInterface(r.id);
@@ -263,9 +288,17 @@ export async function runInterfaces() {
 }
 
 /** Verbindung/Verzeichnis prüfen, ohne etwas zu verarbeiten */
-export async function testInterface(id) {
+export async function testInterface(id, { reference } = {}) {
   const iface = getInterface(id, true);
   try {
+    if (iface.kind === 'lookup') {
+      if (!reference) return { ok: false, message: 'Bitte eine Referenz (Auftragsnummer) zum Testen angeben' };
+      const raw = await fetchLookup(iface, String(reference).trim());
+      if (!raw) return { ok: false, message: `ERP antwortet, aber kein Auftrag zu „${reference}“ gefunden` };
+      const input = mapRow(raw, iface.config.mapping);
+      const missing = ['name1', 'postalCode', 'city'].filter(k => !input.consignee?.[k]);
+      return { ok: !missing.length, message: missing.length ? `Auftrag gefunden, aber es fehlen Empfängerfelder: ${missing.join(', ')} – Zuordnung prüfen` : `Auftrag gefunden: ${input.consignee.name1}, ${input.consignee.postalCode} ${input.consignee.city}`, raw, input };
+    }
     if (iface.kind === 'hotfolder') {
       for (const sub of ['in', 'out', 'done', 'error']) fs.mkdirSync(path.join(iface.config.directory, sub), { recursive: true });
       fs.accessSync(iface.config.directory, fs.constants.W_OK);
@@ -290,4 +323,62 @@ export function migrateLegacyHotfolder() {
     q.insert('interfaces', { kind: 'hotfolder', name: 'Hotfolder', config: { ...HOTFOLDER_DEFAULTS, directory: hf.directory || config.hotfolder, mode: hf.mode || 'orders', clientId: hf.clientId || null, stationId: hf.stationId || null, print: hf.print !== false }, secrets: encrypt({}), active: true });
   }
   setSetting('hotfolder', { ...hf, migrated: true, enabled: false });
+}
+
+// ---------------------------------------------------------------------------------
+// Auftragsabruf beim Scannen (lookup)
+// ---------------------------------------------------------------------------------
+const pick = (obj, dotted) => String(dotted || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? o : o[k]), obj);
+
+/** Rohdaten zum Auftrag vom ERP holen (flaches Objekt mit Spalten/Feldern) oder null */
+export async function fetchLookup(iface, reference) {
+  const c = iface.config;
+  if (c.source === 'sql') {
+    const db = await connect(c, iface.secrets?.password);
+    try {
+      const sql = c.query.replace(/:reference\b/g, () => placeholder(c.driver, 1));
+      const n = (c.query.match(/:reference\b/g) || []).length;
+      const params = Array.from({ length: c.driver === 'postgres' || c.driver === 'mssql' ? 1 : n }, () => reference);
+      const rows = await db.query(sql, params);
+      return rows[0] || null;
+    } finally { await db.close().catch(() => {}); }
+  }
+  const url = c.url.replace(/\{reference\}/g, encodeURIComponent(reference));
+  const headers = { Accept: 'application/json' };
+  const token = iface.secrets?.password;
+  if (token && c.authHeader) headers[c.authHeader] = `${c.authPrefix || ''}${token}`;
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(c.timeoutMs || 5000) });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`ERP antwortet mit HTTP ${res.status}`);
+  let body = await res.json().catch(() => { throw new Error('ERP-Antwort ist kein JSON'); });
+  if (c.dataPath) body = pick(body, c.dataPath);
+  if (Array.isArray(body)) body = body[0];
+  if (!body || typeof body !== 'object') return null;
+  return body;
+}
+
+/** Wird von /orders/lookup aufgerufen, wenn lokal kein Auftrag existiert. Liefert den übernommenen Auftrag oder null. */
+export async function lookupOrder(reference, clientId, user) {
+  const list = q.all("SELECT id FROM interfaces WHERE kind = 'lookup' AND active = 1 ORDER BY id").map(r => getInterface(r.id, true))
+    .filter(i => !clientId || !i.config.clientId || Number(i.config.clientId) === Number(clientId));
+  for (const iface of list) {
+    try {
+      const raw = await fetchLookup(iface, reference);
+      if (!raw) { ilog(iface.id, 'info', 'nicht gefunden', reference); continue; }
+      // vorgefertigtes Format (consignee-Objekt) unverändert übernehmen, sonst flache Felder zuordnen
+      const input = raw.consignee ? { ...raw, reference: raw.reference || reference } : mapRow(raw, iface.config.mapping);
+      if (!input.reference) input.reference = reference;
+      const target = clientId || Number(iface.config.clientId) || q.get('SELECT id FROM clients ORDER BY id LIMIT 1')?.id;
+      const r = importOrders([input], { clientId: target, source: 'abruf' }, user);
+      if (r.errors.length) { ilog(iface.id, 'error', r.errors[0].message, reference); finishRun(iface.id, 'error', r.errors[0].message, 0, 1); continue; }
+      ilog(iface.id, 'info', 'Auftrag übernommen', reference);
+      finishRun(iface.id, 'ok', `Auftrag ${reference} abgerufen`, 1, 0);
+      return target;
+    } catch (e) {
+      ilog(iface.id, 'error', e.message, reference);
+      finishRun(iface.id, 'error', e.message, 0, 1);
+      log.warn('schnittstelle', `${iface.name}: ${e.message}`);
+    }
+  }
+  return null;
 }

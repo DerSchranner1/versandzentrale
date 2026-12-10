@@ -102,7 +102,7 @@ function setJob(id, status, error = null) {
 }
 
 function setPrinterStatus(printerId, ok, error) {
-  q.run("UPDATE printers SET last_status = ?, last_error = ?, last_used = datetime('now') WHERE id = ?", ok ? 'ok' : 'error', error || null, printerId);
+  q.run("UPDATE printers SET last_status = ?, last_error = ?, last_used = datetime('now'), last_ok_at = CASE WHEN ? THEN datetime('now') ELSE last_ok_at END WHERE id = ?", ok ? 'ok' : 'error', error || null, ok ? 1 : 0, printerId);
 }
 
 /**

@@ -364,6 +364,9 @@ for (const c of comm.slice(0, 30)) await grab(`/logs/comm/${c.id}`);
 await grab('/logs/app'); await grab('/logs/audit');
 for (const p of ['/admin/clients', '/admin/accounts', '/admin/printers', '/admin/stations', '/admin/users', '/admin/apikeys', '/admin/agents', '/admin/rates', '/admin/settings', '/admin/system',
   '/admin/interfaces', '/admin/number-ranges', '/admin/dpd/routing', '/admin/transfers?limit=50']) await grab(p);
+await grab('/admin/setup');
+for (const hp of await grab('/help')) await grab(`/help/${hp.name}`);
+for (const pr of await call('GET', '/admin/printers')) if (pr.driver === 'file') await grab(`/admin/printers/${pr.id}/output`);
 for (const i of (await call('GET', '/admin/interfaces')).list) await grab(`/admin/interfaces/${i.id}/log`);
 for (const t of await grab('/fcc/rates')) await grab(`/fcc/rates/${t.id}`);
 await grab('/fcc/fuel'); await grab('/alerts');

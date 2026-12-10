@@ -7,7 +7,7 @@ import { handlePrintResults } from '../print-client.js';
 import { alertBanner } from '../alerts.js';
 
 const SECTIONS = [
-  ['mandanten', 'Mandanten'], ['konten', 'Frachtführer-Konten'], ['drucker', 'Drucker'], ['packplaetze', 'Packplätze'], ['benutzer', 'Benutzer'],
+  ['einrichtung', 'Einrichtung'], ['mandanten', 'Mandanten'], ['konten', 'Frachtführer-Konten'], ['drucker', 'Drucker'], ['packplaetze', 'Packplätze'], ['benutzer', 'Benutzer'],
   ['offline', 'Offline & EDI'], ['schnittstellen', 'Schnittstellen'], ['einstellungen', 'Einstellungen'], ['system', 'System'],
 ];
 const COUNTRY_OPTS = countryList().map(c => [c.code, `${c.code} – ${c.name}`]);
@@ -26,13 +26,132 @@ const yes = (b) => b ? h('span.tag.ok', 'aktiv') : h('span.tag', 'inaktiv');
 async function refresh() { await loadMeta(); }
 
 export async function render(root, params) {
-  const sec = SECTIONS.find(s => s[0] === params[0])?.[0] || 'mandanten';
+  const sec = SECTIONS.find(s => s[0] === params[0])?.[0] || 'einrichtung';
   const content = h('div.stack');
   clear(root, h('div.page',
     h('div.panel', h('div.tabs', SECTIONS.map(([k, l]) => h(`button${k === sec ? '.on' : ''}`, { onclick: () => { location.hash = `#/admin/${k}`; } }, l)))),
     content));
-  const fn = { mandanten: clients, konten: accounts, drucker: printers, packplaetze: stations, benutzer: users, frachtkosten: rates, offline: offlineSection, schnittstellen: interfaces, einstellungen: settings, system }[sec];
-  await fn(content);
+  const fn = { einrichtung: setupGuide, mandanten: clients, konten: accounts, drucker: printers, packplaetze: stations, benutzer: users, frachtkosten: rates, offline: offlineSection, schnittstellen: interfaces, einstellungen: settings, system }[sec];
+  await fn(content, params.slice(1));
+}
+
+// --- Geführte Einrichtung -----------------------------------------------------------------
+const SETUP_TAG = { ok: ['span.tag.ok', 'erledigt'], todo: ['span.tag.warn', 'offen'], warn: ['span.tag.warn', 'prüfen'], optional: ['span.tag', 'optional'], info: ['span.tag', 'Simulation'] };
+const setupTag = (st) => { const [sel, t] = SETUP_TAG[st] || SETUP_TAG.todo; return h(sel, t); };
+const SETUP_HOW = {
+  absender: 'Name, Straße, PLZ, Ort, Telefon und E-Mail des Versenders – steht so auf jedem Etikett.',
+  konten: 'Je Frachtführer: Zugangsdaten eintragen → Modus „Testumgebung“ → „Verbindung testen“ → ein, zwei Testsendungen → Modus „Produktiv“. Offline-Konten fragen dort auch Nummernkreis und Datenübertragung (EDI) ab.',
+  drucker: 'Zebra & Co. im Netzwerk: Anbindung „Netzwerk (RAW)“, IP-Adresse, Port 9100, ZPL, 203 dpi, A6. Ohne Drucker zum Ausprobieren: „Testdrucker ZPL (Datei)“. Nach dem Testdruck bleibt der Status grün.',
+  packplatz: 'Jedem Arbeitsplatz den Etikettendrucker (und optional Dokumentendrucker, Waage) zuordnen. Am Arbeitsplatz oben rechts den Packplatz wählen.',
+  preise: 'Vertragspreise je Frachtführer/Produkt mit Zonen und Gewichtsstaffeln, am besten je Konto mit „gültig ab“.',
+  warnungen: 'SMTP-Server eintragen und Empfänger für Warnungen (Übertragung fehlgeschlagen, Nummernkreis knapp, Routendatenbank abgelaufen).',
+  benutzer: 'Eigene Benutzer statt „admin“ – Rolle „Versand“ für den Packplatz, „Nur lesen“ für Kundendienst.',
+  erp: 'Schickt ein ERP oder Shop Sendungen bzw. Aufträge: API-Schlüssel mit Assistent anlegen, oder Hotfolder/Datenbank/Auftragsabruf unter Schnittstellen.',
+  sicherung: 'Datenbank herunterladen und data/secret.key an einem sicheren Ort ablegen – vor jedem Upgrade.',
+};
+
+async function setupGuide(box) {
+  const s = await get('/admin/setup');
+  const pct = Math.round(s.done / Math.max(1, s.total) * 100);
+  const sub = (items) => items?.length ? h('table.list.compact', { style: { marginTop: '6px' } }, h('tbody', items.map(i => h('tr',
+    h('td', { style: { width: '90px' } }, setupTag(i.status)), h('td', h('b', i.name), i.carrier ? h('span.muted.small', ` · ${i.carrier.toUpperCase()}${i.offline ? ' offline' : ''}`) : null, h('div.small.muted', i.detail)),
+    h('td.nowrap', { style: { textAlign: 'right' } }, h('a.btn.sm', { href: i.link }, i.status === 'ok' ? 'Öffnen' : 'Einrichten')))))) : null;
+  box.append(h('div.panel',
+    h('div.panel-h', h('h2', 'Einrichtung'), h('div.actions', h('span.small.muted', `${s.done} von ${s.total} erledigt`), h('button.btn.sm', { onclick: () => setupGuide(clear(box)) }, 'Aktualisieren'))),
+    h('div.panel-b.stack',
+      h('div', { style: { height: '8px', borderRadius: '4px', background: 'var(--line)', overflow: 'hidden' } }, h('div', { style: { width: `${pct}%`, height: '100%', background: 'var(--accent)' } })),
+      h('div.small.muted', 'Schritt für Schritt zum Echtbetrieb. Der Status wird bei jedem Aufruf neu ermittelt – grün heißt: eingerichtet und mindestens einmal erfolgreich benutzt bzw. getestet. ',
+        h('a', { href: '#/hilfe/schnellstart' }, 'Schnellstart'), ' · ', h('a', { href: '#/hilfe/upgrade' }, 'Upgrade'), ' · ', h('a', { href: '#/hilfe' }, 'alle Hilfeseiten')),
+      h('ol.setup', s.steps.map(st => h('li', { class: `setup-${st.status}` },
+        h('div.row', { style: { alignItems: 'flex-start', gap: '10px' } },
+          h('div', { style: { width: '90px', flex: 'none' } }, setupTag(st.status)),
+          h('div', { style: { flex: '1', minWidth: 0 } }, h('b', st.title), h('div.small', st.detail), h('div.small.muted', SETUP_HOW[st.id] || ''), sub(st.items)),
+          h('div.nowrap', { style: { flex: 'none' } },
+            st.wizard === 'apikey' ? [h('button.btn.sm.primary', { onclick: async () => { const [cls, sts] = await Promise.all([get('/admin/clients'), get('/admin/stations')]); apiKeyWizard(cls, sts, () => setupGuide(clear(box))); } }, 'Assistent: API-Schlüssel'), ' '] : null,
+            st.items?.length ? null : h('a.btn.sm', { href: st.link }, st.status === 'ok' ? 'Öffnen' : 'Einrichten')))))))));
+}
+
+/** Geführt: API-Schlüssel anlegen → einmal anzeigen & kopieren → mit dem Schlüssel testen → Zugangsblatt für den ERP-Partner */
+function apiKeyWizard(cls, sts, onDone) {
+  let key = null, step = 1;
+  const origin = location.origin;
+  const body = h('div.stack');
+  const steps = h('div.row.small', { style: { gap: '14px' } });
+  const f = form([
+    { key: 'name', label: 'Bezeichnung (wer benutzt den Schlüssel?)', required: true, placeholder: 'z. B. ERP Sage, Shopware' },
+    { key: 'role', label: 'Rechte', type: 'select', options: [['versand', 'Versand – Sendungen/Aufträge anlegen, stornieren, drucken'], ['leser', 'Nur lesen – Status und Tracking abfragen'], ['admin', 'Administrator (nicht empfohlen)']] },
+    { key: 'clientId', label: 'Mandant (Schlüssel sieht nur dessen Daten)', type: 'select', options: opt(cls.map(c => [c.id, c.name]), 'alle Mandanten') },
+    { key: 'stationId', label: 'Packplatz für Druck (print=true)', type: 'select', options: opt(sts.map(x => [x.id, x.name]), '– kein Druck, Etikett geht ans ERP –') }], { role: 'versand' });
+  const sheet = (k, v) => `versandzentrale – Zugang für ${v.name}\n\nBasis-URL:  ${origin}/api/v1\nSchlüssel:  ${k}\nHeader:     X-API-Key: ${k}\n            (alternativ Authorization: Bearer ${k})\n\nVerbindung prüfen:\n  curl -H "X-API-Key: ${k}" ${origin}/api/v1/me\n\nAuftrag für die Versandmaske übergeben:\n  curl -X POST ${origin}/api/v1/orders -H "X-API-Key: ${k}" -H "Content-Type: application/json" -d '{"reference":"LS-1001","consignee":{"name1":"Musterfirma GmbH","street":"Lindenweg 4","postalCode":"10115","city":"Berlin","country":"DE"},"parcels":[{"weight":1.5}]}'\n\nSendung direkt anlegen, Etikett als ZPL zurück:\n  curl -X POST "${origin}/api/v1/labels?format=zpl" -H "X-API-Key: ${k}" -H "Content-Type: application/json" -d @sendung.json -o etikett.zpl\n\nFeldliste (Standard-Mapping) und API-Doku: in versandzentrale unter Hilfe & Doku → „Auftragsübernahme“ und „REST-API“.\n`;
+  let values;
+  const render = () => {
+    clear(steps, ['1 Zweck & Rechte', '2 Schlüssel sichern', '3 Testen & weitergeben'].map((t, i) => h(i + 1 === step ? 'b' : 'span.muted', t)));
+    if (step === 1) clear(body, steps, h('div.msg.info.small', 'Ein API-Schlüssel ist das Passwort für ein Fremdsystem (ERP, Shop, WMS). Je System einen eigenen Schlüssel anlegen – dann lässt er sich einzeln sperren, und im Protokoll steht, wer was angelegt hat.'), f.el);
+    if (step === 2) {
+      const ok = h('input', { type: 'checkbox' });
+      const next = h('button.btn.primary', { disabled: true, onclick: () => { step = 3; render(); } }, 'Weiter');
+      ok.addEventListener('change', () => { next.disabled = !ok.checked; });
+      clear(body, steps, h('div.msg.warn', h('b', 'Der Schlüssel wird nur jetzt angezeigt. '), 'versandzentrale speichert nur einen Fingerabdruck davon. Geht er verloren: sperren und neu anlegen.'),
+        h('pre.code', { style: { fontSize: '15px', userSelect: 'all' } }, key),
+        h('div.row', h('button.btn.sm', { onclick: () => { copy(key); toast('Schlüssel kopiert', 'ok'); } }, 'Schlüssel kopieren'), h('button.btn.sm', { onclick: () => { copy(sheet(key, values)); toast('Zugangsblatt kopiert', 'ok'); } }, 'Zugangsblatt kopieren (Schlüssel + Beispiele)')),
+        h('label.row', ok, ' Ich habe den Schlüssel sicher abgelegt bzw. an den ERP-Partner übergeben'), h('div.row', next));
+    }
+    if (step === 3) {
+      const res = h('div');
+      const test = async () => {
+        clear(res, h('div.msg.info', 'Teste …'));
+        try {
+          const r = await fetch('/api/v1/me', { headers: { 'X-API-Key': key }, credentials: 'omit' });
+          const j = await r.json();
+          clear(res, r.ok ? h('div.msg.ok', `Schlüssel funktioniert: ${j.user.username}, Rechte „${j.user.role}“${j.user.clientId ? `, Mandant ${cls.find(c => c.id === j.user.clientId)?.name || j.user.clientId}` : ''}.`) : h('div.msg.err', j.error || `HTTP ${r.status}`));
+        } catch (e) { clear(res, h('div.msg.err', e.message)); }
+      };
+      clear(body, steps, h('div.row', h('button.btn.primary', { onclick: test }, 'Mit dem Schlüssel testen')), res,
+        h('div.small', 'Für den ERP-Partner:'),
+        h('ul.small', { style: { margin: 0, paddingLeft: '18px' } },
+          h('li', h('a', { href: '#/hilfe/auftragsuebernahme', target: '_blank' }, 'Auftragsübernahme & Standard-Mapping'), ' – Feldliste zum Weitergeben (Drucken → PDF)'),
+          h('li', h('a', { href: '#/hilfe/api', target: '_blank' }, 'REST-API'), ' – alle Endpunkte mit Beispielen'),
+          h('li', 'Zugangsblatt mit Schlüssel und curl-Beispielen: ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); copy(sheet(key, values)); toast('Zugangsblatt kopiert', 'ok'); } }, 'kopieren'))),
+        h('pre.code.small', `curl -H "X-API-Key: ${key.slice(0, 10)}…" ${origin}/api/v1/me`));
+      test();
+    }
+  };
+  render();
+  modal('Assistent: API-Schlüssel', body, { wide: true, onClose: () => { key = null; onDone?.(); }, buttons: [
+    { label: 'Schließen', onClick: (c) => c() },
+    { label: 'Schlüssel erzeugen', cls: 'primary', onClick: async (c, btn) => {
+      if (step !== 1) return c();
+      values = f.get();
+      if (!values.name) return toast('Bezeichnung fehlt', 'err');
+      try { const r = await post('/admin/apikeys', { ...values, clientId: Number(values.clientId) || null, stationId: Number(values.stationId) || null }); key = r.key; step = 2; render(); document.querySelectorAll('.modal .btn.primary').forEach(b => { if (b.textContent === 'Schlüssel erzeugen') b.textContent = 'Fertig'; }); } catch (e) { toast(e.message, 'err'); }
+    } }] });
+}
+
+/** Nummernkreis anlegen/bearbeiten (aus Offline & EDI und direkt am Konto) */
+function rangeDialog(r, accounts, onSaved, presetAccountId) {
+  const acc0 = accounts.find(a => a.id === (r?.carrier_account_id || presetAccountId));
+  const f = form([
+    { key: 'accountId', label: 'Frachtführer-Konto', type: 'select', options: accounts.map(a => [a.id, `${a.carrierName}: ${a.name}`]) },
+    { key: 'name', label: 'Art', type: 'select', options: [['DPD Paketnummern', 'DPD Paketnummern (14-stellig)'], ['DHL Sendungsnummern', 'DHL Sendungsnummern (11 + Prüfziffer)']] },
+    { key: 'prefix', label: 'Präfix (z. B. DPD-Depot 0163)', placeholder: '0163' },
+    { key: 'digits', label: 'Stellen der laufenden Nummer', type: 'number', default: 10 },
+    { key: 'rangeStart', label: 'Von', type: 'number' }, { key: 'rangeEnd', label: 'Bis', type: 'number' },
+    { key: 'nextValue', label: 'Nächste Nummer (leer = Von)', type: 'number' }, { key: 'warnRemaining', label: 'Warnen ab Rest', type: 'number', default: 1000 },
+    { key: 'active', label: 'aktiv', type: 'checkbox', default: true },
+  ], r ? { accountId: r.carrier_account_id, name: r.name, prefix: r.prefix, digits: r.digits, rangeStart: r.range_start, rangeEnd: r.range_end, nextValue: r.next_value, warnRemaining: r.warn_remaining, active: r.active }
+    : { accountId: presetAccountId || accounts[0]?.id, name: acc0?.carrier === 'dhl' ? 'DHL Sendungsnummern' : 'DPD Paketnummern', prefix: acc0?.config?.sendingDepot || '', digits: 10, warnRemaining: 1000, active: true });
+  modal(r ? 'Nummernkreis bearbeiten' : 'Neuer Nummernkreis', h('div.stack', h('div.msg.info.small', 'Nummernkreise vergibt der Frachtführer (DPD: Depot, Präfix = Depotnummer; DHL: Geschäftskundenportal → Vertragsdaten → Nummernkreise). Jede Nummer darf nur einmal verwendet werden. Wird der Rest knapp, gibt es eine Warnung.'), f.el), { buttons: [
+    { label: 'Abbrechen', onClick: c => c() },
+    { label: 'Speichern', cls: 'primary', onClick: async (c) => { const v = f.get(); try { r ? await put(`/admin/number-ranges/${r.id}`, { ...v, accountId: +v.accountId }) : await post('/admin/number-ranges', { ...v, accountId: +v.accountId }); c(); toast('Gespeichert', 'ok'); onSaved?.(); } catch (e) { toast(e.message, 'err'); } } }] });
+}
+
+/** Status „grün/rot/noch nicht getestet“ aus letztem Erfolg und letztem Fehler */
+function health({ okAt, errorAt, error, never = 'noch nicht getestet' }) {
+  const ok = okAt && (!errorAt || okAt >= errorAt);
+  if (!okAt && !errorAt) return h('span.tag', never);
+  return h('span.health', h(`span.tag.${ok ? 'ok' : 'err'}`, ok ? 'OK' : 'Fehler'), ' ',
+    h('span.small', ok ? `zuletzt erfolgreich ${dt(okAt)}` : `${dt(errorAt)}${error ? ` – ${error}` : ''}`),
+    !ok && okAt ? h('div.small.muted', `zuletzt erfolgreich ${dt(okAt)}`) : null);
 }
 
 function listPanel(title, head, rows, onNew, note) {
@@ -43,7 +162,7 @@ function listPanel(title, head, rows, onNew, note) {
 }
 
 // --- Mandanten -----------------------------------------------------------------
-async function clients(box) {
+async function clients(box, params = []) {
   const list = await get('/admin/clients');
   const edit = (c) => {
     const f = form([{ key: 'code', label: 'Kürzel', required: true }, { key: 'name', label: 'Name', required: true }, { key: 'active', label: 'aktiv', type: 'checkbox', default: true },
@@ -59,6 +178,7 @@ async function clients(box) {
   };
   box.append(listPanel('Mandanten', ['Kürzel', 'Name', 'Absender', 'Status'], list.map(c => h('tr.click', { onclick: () => edit(c) }, h('td.mono', c.code), h('td', h('b', c.name)), h('td', [c.sender.name1, c.sender.street && `${c.sender.street} ${c.sender.houseNo || ''}`, `${c.sender.postalCode || ''} ${c.sender.city || ''}`].filter(Boolean).join(', ')), h('td', yes(c.active)))), () => edit(null),
     'Mandanten = Firmen, Marken oder Standorte mit eigener Absenderadresse und eigenen Frachtführer-Verträgen.'));
+  if (params[0]) { const c = list.find(x => x.id === +params[0]); if (c) edit(c); }
 }
 
 // --- Frachtführer-Konten ---------------------------------------------------------
@@ -68,9 +188,9 @@ const CARRIER_HELP = {
   gls: h('div.msg.info', h('div', h('b', 'GLS ShipIT: '), 'Endpunkt-URL, ShipIT-Benutzer, Passwort und Contact-ID gibt es vom GLS-Ansprechpartner (für Test- und Produktivsystem getrennt). Etiketten kommen als ZPL (200/300 dpi) oder PDF/PNG.')),
 };
 
-async function accounts(box) {
+async function accounts(box, params = []) {
   const [list, clientsList] = await Promise.all([get('/admin/accounts'), get('/admin/clients')]);
-  const edit = (a, carrierId) => {
+  const edit = (a, carrierId, focus) => {
     const car = state.meta.carriers.find(c => c.id === (a?.carrier || carrierId));
     const base = [
       { key: 'name', label: 'Bezeichnung', required: true, default: car.name },
@@ -124,17 +244,41 @@ async function accounts(box) {
     }
     for (const { input } of Object.values(f.inputs)) input.addEventListener('change', visible);
     visible();
-    // Nummernkreis direkt am Konto zeigen (DPD/DHL offline)
-    const rangeInfo = h('div');
-    if (a && ['dpd', 'dhl'].includes(car.id)) get(`/admin/number-ranges?accountId=${a.id}`).then(rs => {
-      const act = rs.filter(r => r.active);
-      if (!act.length && car.id === 'dhl') return;
-      clear(rangeInfo, h(`div.msg.${!act.length || act.some(r => r.remaining <= r.warn_remaining) ? 'warn' : 'info'}`, h('div',
-        h('b', 'Nummernkreis: '), act.length ? act.map(r => `${r.prefix ? r.prefix + ' ' : ''}${String(r.range_start).padStart(r.digits, '0')}–${String(r.range_end).padStart(r.digits, '0')}, nächste ${String(r.next_value).padStart(r.digits, '0')}, frei ${nf(r.remaining, 0)}`).join(' · ') : 'noch keiner eingetragen – für Offline-Etiketten nötig',
-        ' ', h('a', { href: '#/admin/offline', onclick: () => document.querySelector('.modal-bg')?.remove() }, 'bearbeiten'))));
-    }).catch(() => {});
-    modal(a ? `${car.name}: ${a.name}` : `Neues ${car.name}-Konto`, h('div.stack', CARRIER_HELP[car.id], rangeInfo, f.el, result), { wide: true, buttons: [
-      ...(a ? [{ label: 'Verbindung testen', onClick: async () => { clear(result, h('div.msg.info', 'Teste …')); const r = await post(`/admin/accounts/${a.id}/test`); clear(result, h(`div.msg.${r.ok ? 'ok' : 'err'}`, r.message)); } },
+    // Offline-Betrieb direkt am Konto: Nummernkreis und Datenübertragungen (EDI)
+    const offlineBox = h('div.stack.sall.offline-box');
+    const isOffline = () => (f.inputs['config.connection']?.input.value || car.accountFields.find(x => x.key === 'connection')?.default) === 'offline';
+    const drawOffline = async () => {
+      if (!a) { clear(offlineBox, h('div.msg.info.small', 'Nummernkreis und Datenübertragung lassen sich nach dem ersten Speichern hier eintragen.')); return; }
+      const [rs, ts, accsAll] = await Promise.all([get(`/admin/number-ranges?accountId=${a.id}`), get(`/admin/transfers?accountId=${a.id}&limit=5`), get('/admin/accounts')]);
+      const offAccs = accsAll.filter(x => ['dpd', 'dhl'].includes(x.carrier));
+      const pad = (r, n) => String(n).padStart(r.digits, '0');
+      clear(offlineBox,
+        h('h3', 'Nummernkreis (Paketnummern für eigene Etiketten)'),
+        rs.length ? h('table.list.compact', h('tbody', rs.map(r => h('tr.click', { onclick: () => rangeDialog(r, offAccs, drawOffline) },
+          h('td', r.name), h('td.mono', `${r.prefix ? r.prefix + ' ' : ''}${pad(r, r.range_start)}–${pad(r, r.range_end)}`), h('td.small', 'nächste ', h('span.mono', pad(r, r.next_value))),
+          h('td', h(`span.tag${r.remaining <= r.warn_remaining ? '.warn' : '.ok'}`, `frei ${nf(r.remaining, 0)}`)), h('td', r.active ? '' : h('span.tag', 'inaktiv'))))))
+          : h('div.msg.warn.small', 'Noch kein Nummernkreis – ohne ihn druckt dieses Konto offline keine Etiketten. Den Bereich bekommt ihr vom Frachtführer (DPD: Depot).'),
+        h('div', h('button.btn.sm', { type: 'button', onclick: () => rangeDialog(null, offAccs, drawOffline, a.id) }, '+ Nummernkreis')),
+        h('h3', 'Datenübertragung (EDI)'),
+        h('div.small', 'Übertragungsart und SFTP-Zugang: Felder direkt darüber. ',
+          a.status?.transferCheck ? [h('span.muted', 'Letzter SFTP-Test: '), health({ okAt: a.status.transferCheck.ok ? a.status.transferCheck.at : null, errorAt: a.status.transferCheck.ok ? null : a.status.transferCheck.at, error: a.status.transferCheck.message })] : null),
+        ts.length ? h('table.list.compact', h('tbody', ts.map(t => h('tr', h('td.nowrap.small', dt(t.created_at)), h('td.mono.small', t.filename),
+          h('td', statusTag(t.status === 'sent' ? 'ok' : t.status === 'pending' ? 'queued' : 'error')), h('td.small.wrap', t.status === 'sent' ? `gesendet ${dt(t.sent_at)}` : t.message || ''),
+          h('td.nowrap', t.status !== 'sent' ? h('button.btn.sm', { type: 'button', onclick: async () => { const r = await post(`/admin/transfers/${t.id}/send`); toast(r.ok ? 'Übertragen' : r.error, r.ok ? 'ok' : 'err', 6000); drawOffline(); } }, 'Senden') : null)))))
+          : h('div.small.muted', 'Noch keine Übertragungen – die Datei entsteht beim Tagesabschluss.'));
+    };
+    const showOffline = () => { const on = car.transfer && isOffline(); offlineBox.style.display = on ? '' : 'none'; if (on && !offlineBox.dataset.loaded) { offlineBox.dataset.loaded = '1'; drawOffline().catch(e => clear(offlineBox, h('div.msg.err', e.message))); } };
+    f.inputs['config.connection']?.input.addEventListener('change', showOffline);
+    // direkt hinter die Felder der Datenübertragung setzen
+    const lastEdi = f.inputs['config.transferCommand']?.input.closest('label');
+    if (lastEdi) lastEdi.after(offlineBox); else if (f.inputs['config.transferMode']) f.el.append(offlineBox);
+    showOffline();
+    // Status des Kontos
+    const st = a?.status;
+    const statusBox = a ? h('div.row.wrap.small', h('span.muted', 'Betrieb: '), health({ okAt: st.okAt, errorAt: st.errorAt, error: st.error, never: 'noch keine Sendung' }),
+      h('span.muted', { style: { marginLeft: '12px' } }, 'Verbindungstest: '), health({ okAt: st.check?.ok ? st.check.at : null, errorAt: st.check && !st.check.ok ? st.check.at : null, error: st.check?.message })) : null;
+    const dlg = modal(a ? `${car.name}: ${a.name}` : `Neues ${car.name}-Konto`, h('div.stack', CARRIER_HELP[car.id], statusBox, f.el, result), { wide: true, buttons: [
+      ...(a ? [{ label: 'Verbindung testen', onClick: async () => { clear(result, h('div.msg.info', 'Teste …')); const r = await post(`/admin/accounts/${a.id}/test`); clear(result, h(`div.msg.${r.ok ? 'ok' : 'err'}`, r.message || (r.ok ? 'Verbindung in Ordnung' : 'Fehler'))); } },
         { label: 'Deaktivieren', cls: 'danger', onClick: async (cl) => { try { await del(`/admin/accounts/${a.id}`); cl(); await refresh(); accounts(clear(box)); } catch (e) { toast(e.message, 'err'); } } }] : []),
       { label: 'Abbrechen', onClick: cl => cl() },
       { label: 'Speichern', cls: 'primary', onClick: async (cl) => {
@@ -143,17 +287,27 @@ async function accounts(box) {
         for (const [k, val] of Object.entries(v)) if (k.startsWith('config.')) body.config[k.slice(7)] = val;
         try { a ? await put(`/admin/accounts/${a.id}`, body) : await post('/admin/accounts', body); cl(); toast('Gespeichert', 'ok'); await refresh(); accounts(clear(box)); } catch (e) { toast(e.message, 'err', 7000); }
       } }] });
+    if (focus === 'edi') setTimeout(() => (f.inputs['config.transferMode']?.input || offlineBox).scrollIntoView({ block: 'center' }), 50);
+    return dlg;
   };
   const choose = () => modal('Frachtführer wählen', h('div.row.wrap', state.meta.carriers.map(c => h('button.btn', { onclick: () => { document.querySelector('.modal-bg')?.remove(); edit(null, c.id); } }, carTag(c.id, c.name), ' ', c.name))));
-  box.append(listPanel('Frachtführer-Konten', ['Frachtführer', 'Bezeichnung', 'Mandant', 'Modus', 'Tagesabschluss', 'Status', 'Geändert'],
-    list.map(a => h('tr.click', { onclick: () => edit(a) }, h('td', carTag(a.carrier, a.carrierName)), h('td', h('b', a.name)), h('td', clientsList.find(c => c.id === a.clientId)?.name || ''), h('td', modeTag(a.mode) || h('span.tag.ok', 'Produktiv')), h('td', a.autoCloseTime ? `${a.autoCloseTime} Uhr` : 'manuell'), h('td', yes(a.active)), h('td.small.muted', dt(a.updatedAt)))), choose,
-    'Zugangsdaten werden verschlüsselt gespeichert (Schlüssel in data/secret.key bzw. VZ_SECRET). Weitere Frachtführer werden als Module ergänzt – siehe docs/FRACHTFUEHRER.md.'));
+  const accHealth = (a) => {
+    const okAt = [a.status?.okAt, a.status?.check?.ok ? a.status.check.at : null].filter(Boolean).sort().at(-1) || null;
+    const errAt = [a.status?.errorAt, a.status?.check && !a.status.check.ok ? a.status.check.at : null].filter(Boolean).sort().at(-1) || null;
+    return health({ okAt: okAt?.replace('T', ' ').slice(0, 19), errorAt: errAt?.replace('T', ' ').slice(0, 19), error: errAt === a.status?.errorAt ? a.status?.error : a.status?.check?.message });
+  };
+  box.append(listPanel('Frachtführer-Konten', ['Frachtführer', 'Bezeichnung', 'Mandant', 'Modus', 'Anbindung', 'Tagesabschluss', 'Status'],
+    list.map(a => h('tr.click', { onclick: () => edit(a) }, h('td', carTag(a.carrier, a.carrierName)), h('td', h('b', a.name), a.active ? null : h('div.small.muted', 'inaktiv')), h('td', clientsList.find(c => c.id === a.clientId)?.name || ''), h('td', modeTag(a.mode) || h('span.tag.ok', 'Produktiv')),
+      h('td.small', a.config.connection === 'offline' ? 'offline (eigene Etiketten)' : 'online'), h('td', a.autoCloseTime ? `${a.autoCloseTime} Uhr` : 'manuell'), h('td', accHealth(a)))), choose,
+    'Zugangsdaten werden verschlüsselt gespeichert (Schlüssel in data/secret.key bzw. VZ_SECRET). Status: grün nach erfolgreicher Sendung oder Verbindungstest, rot mit Meldung bei technischem Fehler. Offline-Konten (DPD, DHL offline): Nummernkreis und Datenübertragung direkt im Konto.'));
+  // Direktaufruf #/admin/konten/<id>[/edi]
+  if (params[0]) { const a = list.find(x => x.id === +params[0]); if (a) edit(a, null, params[1]); }
 }
 
 // --- Drucker -----------------------------------------------------------------------
 const DRIVERS = [['raw-tcp', 'Netzwerk (Port 9100, Rohdaten)'], ['agent', 'Druckagent am Packplatz (USB/Windows/CUPS)'], ['zebra-browser-print', 'Zebra Browser Print (aus dem Browser)'], ['browser', 'Browser-Druckdialog (PDF)'], ['command', 'Befehl auf dem Server (z. B. CUPS lp)'], ['file', 'Datei in Verzeichnis schreiben']];
 
-async function printers(box) {
+async function printers(box, params = []) {
   const [list, agents] = await Promise.all([get('/admin/printers'), get('/admin/agents')]);
   const edit = (p) => {
     const fields = [
@@ -167,10 +321,10 @@ async function printers(box) {
       { key: 'config.command', label: 'Druckbefehl (Server)', placeholder: 'lp -d zebra -o raw {file}', span: 'sall', help: 'Platzhalter: {file}, {printer}, {copies}' },
       { key: 'config.queue', label: 'Warteschlange für {printer}' }, { key: 'config.directory', label: 'Verzeichnis (Datei-Ausgabe)' },
       { key: 'config.zebraName', label: 'Name in Zebra Browser Print (leer = Standarddrucker)' },
-      { key: 'config.labelWidth', label: 'Etikettbreite mm (Muster-Etiketten)', default: '103' }, { key: 'config.labelHeight', label: 'Etiketthöhe mm', default: '150' },
+      { key: 'config.labelWidth', label: 'Etikettbreite mm (Standard A6: 105)', default: '105' }, { key: 'config.labelHeight', label: 'Etiketthöhe mm (Standard A6: 148)', default: '148' },
       { key: 'active', label: 'aktiv', type: 'checkbox', default: true },
     ];
-    const f = form(fields, p ? { ...p, ...Object.fromEntries(Object.entries(p.config).map(([k, v]) => [`config.${k}`, v])), agentId: p.agent_id || '', dpi: String(p.dpi) } : { driver: 'raw-tcp', language: 'ZPL', dpi: '203', active: true });
+    const f = form(fields, p ? { ...p, ...Object.fromEntries(Object.entries(p.config).map(([k, v]) => [`config.${k}`, v])), agentId: p.agent_id || '', dpi: String(p.dpi) } : { driver: 'raw-tcp', language: 'ZPL', dpi: '203', active: true, 'config.labelWidth': '105', 'config.labelHeight': '148' });
     const show = () => {
       const d = f.inputs.driver.input.value;
       const vis = { 'config.host': d === 'raw-tcp', 'config.port': d === 'raw-tcp', agentId: d === 'agent', 'config.agentTarget': d === 'agent', 'config.command': d === 'command', 'config.queue': d === 'command', 'config.directory': d === 'file', 'config.zebraName': d === 'zebra-browser-print' };
@@ -178,8 +332,12 @@ async function printers(box) {
     };
     f.inputs.driver.input.addEventListener('change', show); show();
     const help = h('div.msg.info.small', h('div', 'Thermodrucker (Zebra, cab, Honeywell u. a.) bekommen ZPL – Etiketten werden dann gleich im ZPL-Format beim Frachtführer bestellt. Laser-/Bürodrucker bekommen PDF. ', h('b', 'Netzwerk'), ' = Server druckt direkt; ', h('b', 'Druckagent'), ' = kleines Programm am Packplatz (USB-/Windows-Drucker); ', h('b', 'Browser'), ' = ohne Installation über den Druckdialog.'));
-    modal(p ? `Drucker ${p.name}` : 'Neuer Drucker', h('div.stack', help, f.el), { wide: true, buttons: [
-      ...(p ? [{ label: 'Testdruck', onClick: async () => { try { const r = await post(`/admin/printers/${p.id}/test`); await handlePrintResults(r.print); if (r.print[0]?.status === 'done') toast('Testdruck gesendet', 'ok'); else if (r.print[0]?.status === 'queued') toast('An Druckagent übergeben'); } catch (e) { toast(e.message, 'err'); } } },
+    const statusBox = h('div');
+    const drawStatus = (x) => clear(statusBox, x ? h('div.row.wrap', h('b.small', 'Status: '), health({ okAt: x.last_ok_at, errorAt: x.last_status === 'error' ? x.last_used : null, error: x.last_error }),
+      x.driver === 'file' ? h('button.btn.sm', { type: 'button', onclick: () => showOutput(x) }, 'Ausgabe ansehen') : null) : null);
+    drawStatus(p);
+    modal(p ? `Drucker ${p.name}` : 'Neuer Drucker', h('div.stack', statusBox, help, f.el), { wide: true, buttons: [
+      ...(p ? [{ label: 'Testdruck', onClick: async () => { await testPrint(p); const fresh = (await get('/admin/printers')).find(x => x.id === p.id); drawStatus(fresh); } },
         { label: 'Löschen', cls: 'danger', onClick: async (cl) => { if (await confirmDlg(`Drucker ${p.name} löschen?`, { danger: true, ok: 'Löschen' })) { await del(`/admin/printers/${p.id}`); cl(); await refresh(); printers(clear(box)); } } }] : []),
       { label: 'Abbrechen', onClick: cl => cl() },
       { label: 'Speichern', cls: 'primary', onClick: async (cl) => {
@@ -189,10 +347,30 @@ async function printers(box) {
         try { p ? await put(`/admin/printers/${p.id}`, body) : await post('/admin/printers', body); cl(); toast('Gespeichert', 'ok'); await refresh(); printers(clear(box)); } catch (e) { toast(e.message, 'err'); }
       } }] });
   };
-  box.append(listPanel('Drucker', ['Name', 'Anbindung', 'Sprache', 'Ziel', 'Letzter Status', ''],
-    list.map(p => h('tr.click', { onclick: () => edit(p) }, h('td', h('b', p.name)), h('td', DRIVERS.find(d => d[0] === p.driver)?.[1] || p.driver), h('td', `${p.language}${p.language === 'ZPL' ? ` · ${p.dpi} dpi` : ''}`),
+  const testPrint = async (p) => {
+    try {
+      const r = await post(`/admin/printers/${p.id}/test`);
+      await handlePrintResults(r.print);
+      const st = r.print[0]?.status;
+      if (st === 'done') toast(p.driver === 'file' ? 'Testetikett geschrieben – unter „Ausgabe ansehen“' : 'Testdruck gesendet', 'ok');
+      else if (st === 'queued') toast('An Druckagent übergeben – Status kommt, sobald er gedruckt hat');
+      else if (st === 'error') toast(r.print[0].error || 'Druck fehlgeschlagen', 'err', 7000);
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  const showOutput = async (p) => {
+    const o = await get(`/admin/printers/${p.id}/output`);
+    modal(`Ausgabe: ${p.name}`, h('div.stack', h('div.small.muted', `Ordner auf dem Server: ${o.directory}. ZPL-Dateien lassen sich in einem ZPL-Viewer (z. B. labelary.com) ansehen.`),
+      o.files.length ? h('table.list.compact', h('tbody', o.files.map(fl => h('tr', h('td.nowrap', dt(fl.time)), h('td.mono.small', fl.name), h('td.num', `${nf(fl.size / 1024, 1)} KB`),
+        h('td', h('a.btn.sm', { href: `/api/v1/admin/printers/${p.id}/output/${encodeURIComponent(fl.name)}` }, 'Laden')))))) : h('div.empty', 'Noch nichts gedruckt – „Testdruck“ probieren.')));
+  };
+  box.append(listPanel('Drucker', ['Name', 'Anbindung', 'Sprache / Größe', 'Ziel', 'Status', ''],
+    list.map(p => h('tr.click', { onclick: () => edit(p) }, h('td', h('b', p.name), p.active ? null : h('div.small.muted', 'inaktiv')), h('td', DRIVERS.find(d => d[0] === p.driver)?.[1] || p.driver),
+      h('td', `${p.language}${p.language === 'ZPL' ? ` · ${p.dpi} dpi` : ''}`, p.config.labelWidth ? h('div.small.muted', `${p.config.labelWidth} × ${p.config.labelHeight} mm${+p.config.labelWidth === 105 && +p.config.labelHeight === 148 ? ' (A6)' : ''}`) : null),
       h('td.mono.small', p.driver === 'raw-tcp' ? `${p.config.host}:${p.config.port || 9100}` : p.driver === 'agent' ? `${p.agent_name || '?'} → ${p.config.agentTarget || '–'}` : p.config.command || p.config.directory || ''),
-      h('td.small', p.last_status ? [statusTag(p.last_status), ' ', dt(p.last_used), p.last_error ? h('div.muted', p.last_error) : null] : h('span.muted', '–')), h('td', yes(p.active)))), () => edit(null)));
+      h('td', health({ okAt: p.last_ok_at, errorAt: p.last_status === 'error' ? p.last_used : null, error: p.last_error })),
+      h('td.nowrap', h('button.btn.sm', { onclick: async (e) => { e.stopPropagation(); await testPrint(p); printers(clear(box)); } }, 'Testdruck')))), () => edit(null),
+    'Der Status bleibt gespeichert: grün nach erfolgreichem Testdruck oder echtem Druck über versandzentrale, rot mit Meldung bei einem Fehler. Der „Testdrucker ZPL (Datei)“ schreibt die Etiketten nur in einen Ordner – zum Ausprobieren ohne echten Drucker.'));
+  if (params[0]) { const p = list.find(x => x.id === +params[0]); if (p) edit(p); }
 }
 
 // --- Packplätze -----------------------------------------------------------------------
@@ -288,14 +466,7 @@ async function rates(box) {
 async function interfaces(box) {
   const [keys, agents, cls, sts] = await Promise.all([get('/admin/apikeys'), get('/admin/agents'), get('/admin/clients'), get('/admin/stations')]);
   const origin = location.origin;
-  const newKey = () => {
-    const f = form([{ key: 'name', label: 'Bezeichnung (z. B. ERP)', required: true }, { key: 'role', label: 'Rechte', type: 'select', options: [['versand', 'Versand (Sendungen anlegen/stornieren)'], ['leser', 'Nur lesen'], ['admin', 'Administrator']] },
-      { key: 'clientId', label: 'Mandant', type: 'select', options: opt(cls.map(c => [c.id, c.name]), 'alle') }, { key: 'stationId', label: 'Packplatz (Drucker)', type: 'select', options: opt(sts.map(s => [s.id, s.name]), '–') }]);
-    modal('Neuer API-Schlüssel', f.el, { buttons: [{ label: 'Abbrechen', onClick: c => c() }, { label: 'Erzeugen', cls: 'primary', onClick: async (c) => {
-      const v = f.get();
-      try { const r = await post('/admin/apikeys', { ...v, clientId: Number(v.clientId) || null, stationId: Number(v.stationId) || null }); c(); showSecret('API-Schlüssel', r.key, 'Header „X-API-Key“ oder „Authorization: Bearer …“. Der Schlüssel wird nur jetzt angezeigt.'); interfaces(clear(box)); } catch (e) { toast(e.message, 'err'); }
-    } }] });
-  };
+  const newKey = () => apiKeyWizard(cls, sts, () => interfaces(clear(box)));
   const newAgent = () => {
     const f = form([{ key: 'name', label: 'Name (z. B. Packplatz 1)', required: true }]);
     modal('Neuer Druckagent', f.el, { buttons: [{ label: 'Abbrechen', onClick: c => c() }, { label: 'Erzeugen', cls: 'primary', onClick: async (c) => {
@@ -330,6 +501,7 @@ async function labelInterfaces(box, cls, sts) {
   const reload = async () => { panel.remove(); await labelInterfaces(box, cls, sts); };
   const edit = (it, kind) => {
     kind = it?.kind || kind;
+    if (kind === 'lookup') return editLookup(it);
     const c = { ...(kind === 'database' ? data.defaults.database : data.defaults.hotfolder), ...(it?.config || {}) };
     const wb = { ...data.defaults.database.writeBack, ...(c.writeBack || {}) };
     const common = [
@@ -402,6 +574,75 @@ async function labelInterfaces(box, cls, sts) {
         try { it ? await put(`/admin/interfaces/${it.id}`, body) : await post('/admin/interfaces', body); cl(); toast('Gespeichert', 'ok'); reload(); } catch (e) { toast(e.message, 'err', 7000); }
       } }] });
   };
+  // Auftragsabruf beim Scannen: HTTP-Endpunkt oder SQL-Abfrage im ERP
+  const editLookup = (it) => {
+    const c = { ...data.defaults.lookup, ...(it?.config || {}) };
+    const fields = [
+      { key: 'name', label: 'Name', required: true },
+      { key: 'source', label: 'Abruf über', type: 'select', options: [['http', 'HTTP (ERP-Endpunkt, JSON)'], ['sql', 'SQL (ERP-Datenbank / View)']] },
+      { key: 'clientId', label: 'Nur für Mandant', type: 'select', options: opt(cls.map(x => [x.id, x.name]), '– alle –') },
+      { key: 'active', label: 'aktiv', type: 'checkbox', default: true },
+      { type: 'section', label: 'HTTP' },
+      { key: 'url', label: 'URL mit Platzhalter {reference}', placeholder: 'https://erp.firma.local/api/versand/{reference}', span: 'sall' },
+      { key: 'authHeader', label: 'Kopfzeile für Anmeldung', placeholder: 'Authorization' },
+      { key: 'authPrefix', label: 'Präfix', placeholder: 'Bearer ' },
+      { key: 'password', label: 'Token / Schlüssel', type: 'password', isSet: it?.passwordSet },
+      { key: 'dataPath', label: 'Pfad zu den Daten (optional)', placeholder: 'data.order' },
+      { type: 'section', label: 'SQL' },
+      { key: 'driver', label: 'Datenbank', type: 'select', options: Object.entries(data.drivers).map(([k, d]) => [k, d.label]) },
+      { key: 'file', label: 'SQLite-Datei (Pfad auf dem Server)' },
+      { key: 'host', label: 'Server' }, { key: 'port', label: 'Port', type: 'number' }, { key: 'database', label: 'Datenbank' },
+      { key: 'user', label: 'Benutzer (nur Leserechte!)' }, { key: 'dbPassword', label: 'Passwort', type: 'password', isSet: it?.passwordSet },
+      { key: 'encrypt', label: 'Verschlüsselt (TLS)', type: 'checkbox', default: true }, { key: 'trustServerCertificate', label: 'Serverzertifikat vertrauen', type: 'checkbox' },
+      { key: 'query', label: 'Abfrage mit Platzhalter :reference', type: 'textarea', rows: 3, span: 'sall', placeholder: 'SELECT * FROM v_versandzentrale WHERE Referenz = :reference' },
+      { key: 'timeoutMs', label: 'Zeitlimit (ms)', type: 'number' },
+      { type: 'section', label: 'Zuordnung (nur nötig, wenn die ERP-Felder anders heißen als im Standard-Mapping)' },
+      ...FIELD_OPTIONS.map(([k, l]) => ({ key: `map.${k}`, label: l, placeholder: 'Feld im ERP' })),
+    ];
+    const values = { name: it?.name || 'Auftragsabruf ERP', active: it ? it.active : true, ...c, clientId: c.clientId || '', ...Object.fromEntries(Object.entries(c.mapping || {}).map(([k, v]) => [`map.${k}`, v])) };
+    const f = form(fields, values, { cols: 4 });
+    const lbl = (k) => f.inputs[k]?.input.closest('label');
+    const sections = [...f.el.querySelectorAll('h3')];
+    const show = () => {
+      const sql = f.inputs.source.input.value === 'sql', d = f.inputs.driver.input.value;
+      for (const k of ['url', 'authHeader', 'authPrefix', 'password', 'dataPath']) lbl(k)?.classList.toggle('hidden', sql);
+      for (const k of ['driver', 'query', 'dbPassword']) lbl(k)?.classList.toggle('hidden', !sql);
+      for (const k of ['host', 'port', 'database', 'user', 'encrypt', 'trustServerCertificate']) lbl(k)?.classList.toggle('hidden', !sql || d === 'sqlite');
+      lbl('file')?.classList.toggle('hidden', !sql || d !== 'sqlite');
+      for (const el of sections) { if (el.textContent === 'HTTP') el.classList.toggle('hidden', sql); if (el.textContent === 'SQL') el.classList.toggle('hidden', !sql); }
+    };
+    f.inputs.source.input.addEventListener('change', show); f.inputs.driver.input.addEventListener('change', show); show();
+    const ref = h('input', { type: 'text', placeholder: 'echte Auftragsnummer', style: { width: '200px' } });
+    const result = h('div');
+    const test = async () => {
+      if (!it) return toast('Erst speichern, dann testen', 'warn');
+      clear(result, h('div.msg.info', 'Frage ERP …'));
+      const r = await post(`/admin/interfaces/${it.id}/test`, { reference: ref.value.trim() });
+      clear(result, h(`div.msg.${r.ok ? 'ok' : 'err'}`, r.message),
+        r.raw ? h('details', { open: !r.ok }, h('summary', 'Rohdaten vom ERP'), h('pre.code', JSON.stringify(r.raw, null, 2))) : null,
+        r.input ? h('details', h('summary', 'Daraus wird in der Versandmaske'), h('pre.code', JSON.stringify(r.input, null, 2))) : null);
+    };
+    modal(it ? `Auftragsabruf ${it.name}` : 'Neuer Auftragsabruf beim Scannen', h('div.stack',
+      h('div.msg.info.small', 'Findet die Versandmaske zur gescannten Referenz keinen Auftrag, fragt versandzentrale hier live nach und übernimmt die Daten. Feldnamen wie im Standard-Mapping werden automatisch erkannt (Referenz, Name, Strasse, PLZ, Ort, Land, Gewicht, Frachtfuehrer …). ',
+        h('a', { href: '#/hilfe/auftragsuebernahme', target: '_blank' }, 'Doku & Standard-Mapping für Kunden')),
+      f.el,
+      h('div.row', h('b', 'Test:'), ref, h('button.btn.sm', { onclick: test }, 'Abruf testen')), result), { wide: true, buttons: [
+      ...(it ? [{ label: 'Protokoll', onClick: () => showLog(it) },
+        { label: 'Löschen', cls: 'danger', onClick: async (cl) => { if (await confirmDlg(`Schnittstelle ${it.name} löschen?`, { danger: true, ok: 'Löschen' })) { await del(`/admin/interfaces/${it.id}`); cl(); reload(); } } }] : []),
+      { label: 'Abbrechen', onClick: cl => cl() },
+      { label: 'Speichern', cls: 'primary', onClick: async (cl) => {
+        const v = f.get();
+        const config = {}, mapping = {};
+        for (const [k, val] of Object.entries(v)) {
+          if (k.startsWith('map.')) { if (val) mapping[k.slice(4)] = val; }
+          else if (!['name', 'active', 'password', 'dbPassword'].includes(k)) config[k] = val;
+        }
+        config.clientId = Number(config.clientId) || null; config.mapping = mapping;
+        const pw = config.source === 'sql' ? v.dbPassword : v.password;
+        const body = { kind: 'lookup', name: v.name, active: v.active, config, password: pw };
+        try { const saved = it ? await put(`/admin/interfaces/${it.id}`, body) : await post('/admin/interfaces', body); cl(); toast('Gespeichert – jetzt mit einer Auftragsnummer testen', 'ok'); await reload(); if (!it) editLookup(saved); } catch (e) { toast(e.message, 'err', 7000); }
+      } }] });
+  };
   const showLog = async (it) => {
     const rows = await get(`/admin/interfaces/${it.id}/log`);
     modal(`Protokoll ${it.name}`, rows.length ? h('table.list.compact', h('tbody', rows.map(r => h('tr', h('td.nowrap.small', dt(r.ts)), h('td', statusTag(r.level === 'error' ? 'error' : r.level === 'warn' ? 'partial' : 'ok')), h('td.small', r.ref || ''),
@@ -409,14 +650,15 @@ async function labelInterfaces(box, cls, sts) {
   };
   const choose = () => modal('Art der Schnittstelle', h('div.row.wrap',
     h('button.btn', { onclick: () => { document.querySelector('.modal-bg')?.remove(); edit(null, 'database'); } }, '🗄 Datenbank-Tabelle (ERP/WMS)'),
-    h('button.btn', { onclick: () => { document.querySelector('.modal-bg')?.remove(); edit(null, 'hotfolder'); } }, '📁 Hotfolder (CSV/JSON-Dateien)')));
-  panel.append(listPanel('Labeldruck-Schnittstellen (Datenbank & Hotfolder)', ['Art', 'Name', 'Ziel', 'Letzter Lauf', 'Verarbeitet', 'Fehler', 'Status', ''],
-    data.list.map(it => h('tr', h('td', it.kind === 'database' ? 'Datenbank' : 'Hotfolder'), h('td.click', { onclick: () => edit(it) }, h('b', it.name)),
-      h('td.small.mono', it.kind === 'database' ? `${data.drivers[it.config.driver]?.label || it.config.driver} · ${it.config.driver === 'sqlite' ? it.config.file : `${it.config.host}/${it.config.database || ''}`} · ${it.config.table}` : it.config.directory),
+    h('button.btn', { onclick: () => { document.querySelector('.modal-bg')?.remove(); edit(null, 'hotfolder'); } }, '📁 Hotfolder (CSV/JSON-Dateien)'),
+    h('button.btn', { onclick: () => { document.querySelector('.modal-bg')?.remove(); edit(null, 'lookup'); } }, '🔎 Auftragsabruf beim Scannen (ERP live)')));
+  panel.append(listPanel('Labeldruck- & Auftragsschnittstellen', ['Art', 'Name', 'Ziel', 'Letzter Lauf', 'Verarbeitet', 'Fehler', 'Status', ''],
+    data.list.map(it => h('tr', h('td', { database: 'Datenbank', hotfolder: 'Hotfolder', lookup: 'Abruf beim Scan' }[it.kind]), h('td.click', { onclick: () => edit(it) }, h('b', it.name)),
+      h('td.small.mono', it.kind === 'lookup' ? (it.config.source === 'sql' ? `SQL · ${data.drivers[it.config.driver]?.label || it.config.driver}` : it.config.url) : it.kind === 'database' ? `${data.drivers[it.config.driver]?.label || it.config.driver} · ${it.config.driver === 'sqlite' ? it.config.file : `${it.config.host}/${it.config.database || ''}`} · ${it.config.table}` : it.config.directory),
       h('td.small', it.lastRun ? [dt(it.lastRun), it.lastMessage ? h('div.muted', it.lastMessage) : null] : '–'), h('td.num', nf(it.processedCount, 0)), h('td.num', it.errorCount ? h('span.tag.warn', it.errorCount) : '0'),
       h('td', it.active ? (it.lastStatus === 'error' ? h('span.tag.err', 'Fehler') : h('span.tag.ok', 'aktiv')) : h('span.tag', 'inaktiv')),
       h('td.nowrap', h('button.btn.sm', { onclick: () => edit(it) }, 'Bearbeiten'), ' ', h('button.btn.sm', { onclick: () => showLog(it) }, 'Protokoll')))), choose,
-    'Für Fremdsysteme ohne REST-API: Aufträge per Datenbank-Tabelle oder Dateiablage übergeben, versandzentrale druckt die Etiketten am gewählten Packplatz und meldet das Ergebnis zurück.'));
+    h('span', 'Für Fremdsysteme ohne REST-API: Aufträge per Datenbank-Tabelle oder Dateiablage übergeben, oder beim Scannen in der Versandmaske live im ERP abrufen. ', h('a', { href: '#/hilfe/auftragsuebernahme' }, 'Doku & Standard-Mapping für Kunden'), ' · ', h('a', { href: '#/hilfe/api' }, 'API-Doku'))));
 }
 
 // --- Offline-Betrieb: Routendatenbank, Nummernkreise, Datenübertragung -------------------------
@@ -471,20 +713,7 @@ async function offlineSection(box) {
     h('details', h('summary.small', 'Datei von Hand einspielen'), h('div.row.wrap', { style: { marginTop: '6px' } }, fileIn, h('button.btn.primary', { onclick: upload }, 'Importieren')))));
   // Nummernkreise
   const offlineAccs = accs.filter(a => ['dpd', 'dhl'].includes(a.carrier));
-  const editRange = (r) => {
-    const f = form([
-      { key: 'accountId', label: 'Frachtführer-Konto', type: 'select', options: offlineAccs.map(a => [a.id, `${a.carrierName}: ${a.name}`]) },
-      { key: 'name', label: 'Art', type: 'select', options: [['DPD Paketnummern', 'DPD Paketnummern (14-stellig)'], ['DHL Sendungsnummern', 'DHL Sendungsnummern (11 + Prüfziffer)']] },
-      { key: 'prefix', label: 'Präfix (z. B. DPD-Depot 0163)', placeholder: '0163' },
-      { key: 'digits', label: 'Stellen der laufenden Nummer', type: 'number', default: 10 },
-      { key: 'rangeStart', label: 'Von', type: 'number' }, { key: 'rangeEnd', label: 'Bis', type: 'number' },
-      { key: 'nextValue', label: 'Nächste Nummer (leer = Von)', type: 'number' }, { key: 'warnRemaining', label: 'Warnen ab Rest', type: 'number', default: 1000 },
-      { key: 'active', label: 'aktiv', type: 'checkbox', default: true },
-    ], r ? { accountId: r.carrier_account_id, name: r.name, prefix: r.prefix, digits: r.digits, rangeStart: r.range_start, rangeEnd: r.range_end, nextValue: r.next_value, warnRemaining: r.warn_remaining, active: r.active } : { name: 'DPD Paketnummern', digits: 10, warnRemaining: 1000, active: true });
-    modal(r ? 'Nummernkreis bearbeiten' : 'Neuer Nummernkreis', h('div.stack', h('div.msg.info.small', 'Nummernkreise vergibt der Frachtführer (DPD: Depot; DHL: Geschäftskundenportal → Vertragsdaten → Nummernkreise). Jede Nummer darf nur einmal verwendet werden.'), f.el), { buttons: [
-      { label: 'Abbrechen', onClick: c => c() },
-      { label: 'Speichern', cls: 'primary', onClick: async (c) => { const v = f.get(); try { r ? await put(`/admin/number-ranges/${r.id}`, { ...v, accountId: +v.accountId }) : await post('/admin/number-ranges', { ...v, accountId: +v.accountId }); c(); offlineSection(clear(box)); } catch (e) { toast(e.message, 'err'); } } }] });
-  };
+  const editRange = (r) => rangeDialog(r, offlineAccs, () => offlineSection(clear(box)));
   const rangesPanel = listPanel('Nummernkreise (eigene Etiketten)', ['Konto', 'Art', 'Präfix', 'Von', 'Bis', 'Nächste', 'Frei', 'Status'],
     ranges.map(r => h('tr.click', { onclick: () => editRange(r) }, h('td', accName(r.carrier_account_id)), h('td', r.name), h('td.mono', r.prefix), h('td.mono', String(r.range_start).padStart(r.digits, '0')), h('td.mono', String(r.range_end).padStart(r.digits, '0')),
       h('td.mono', String(r.next_value).padStart(r.digits, '0')), h('td.num', h(`span${r.remaining <= r.warn_remaining ? '.tag.warn' : ''}`, nf(r.remaining, 0))), h('td', yes(r.active)))), offlineAccs.length ? () => editRange(null) : null,
@@ -495,7 +724,13 @@ async function offlineSection(box) {
       h('td', statusTag(t.status === 'sent' ? 'ok' : t.status === 'pending' ? 'queued' : 'error')),
       h('td.small.wrap', t.message || (t.sent_at ? `gesendet ${dt(t.sent_at)}${t.target ? ` → ${t.target}` : ''}` : ''), t.status === 'error' && t.next_attempt_at ? h('div.muted', `${t.attempts}. Versuch · nächster ${dt(t.next_attempt_at)}`) : null),
       h('td.nowrap', h('a.btn.sm', { href: `/api/v1/admin/transfers/${t.id}/content` }, 'Datei'), ' ',
-        h('button.btn.sm', { onclick: async () => { const r = await post(`/admin/transfers/${t.id}/send`); toast(r.ok ? 'Übertragen' : r.error, r.ok ? 'ok' : 'err', 6000); offlineSection(clear(box)); } }, 'Senden')))), null,
+        h('button.btn.sm', { onclick: async () => { const r = await post(`/admin/transfers/${t.id}/send`); toast(r.ok ? 'Übertragen' : r.error, r.ok ? 'ok' : 'err', 6000); offlineSection(clear(box)); } }, 'Senden')))),
+    () => {
+      const cands = accs.filter(a => a.transfer !== false && ['dpd', 'dhl'].includes(a.carrier));
+      if (!cands.length) { toast('Erst ein DPD- oder DHL-Konto anlegen (Frachtführer-Konten)', 'warn'); return; }
+      if (cands.length === 1) { location.hash = `#/admin/konten/${cands[0].id}/edi`; return; }
+      modal('Übertragung einrichten – für welches Konto?', h('div.stack', cands.map(a => h('button.btn', { onclick: () => { document.querySelector('.modal-bg')?.remove(); location.hash = `#/admin/konten/${a.id}/edi`; } }, carTag(a.carrier, a.carrierName), ' ', a.name, a.config.connection === 'offline' ? '' : ' (derzeit online)'))));
+    },
     'Offline-Konten erzeugen beim Tagesabschluss die Sendungsdatei (DPD: MPSEXPDATA). Übertragungsart im Frachtführer-Konto einstellen (SFTP mit Verbindungstest); Fehlversuche werden mit wachsendem Abstand wiederholt und lösen eine Warnung aus.');
   box.append(alertBanner(a => /^(transfer|range|dpd-routing)/.test(a.key)), routingPanel, rangesPanel, transferPanel);
 }
@@ -534,6 +769,7 @@ async function settings(box) {
   const fccForm = form([
     { key: 'abs', label: 'Toleranz Rechnungsprüfung (€ je Sendung)', type: 'number' }, { key: 'percent', label: 'oder (%)', type: 'number' },
   ], s.fcc.tolerance, { cols: 2 });
+  const shipForm = form([{ key: 'addressTypeButtons', label: 'Knöpfe für Adressart anzeigen (Adresse / Packstation / Postfiliale / PaketShop)', type: 'checkbox', span: 'sall' }], s.shipMask || {});
   const alertForm = form([
     { key: 'mailTo', label: 'Empfänger (mehrere mit Komma)', placeholder: 'versand@firma.de, it@firma.de', span: 's2' },
     { key: 'mailLevel', label: 'Mailen ab', type: 'select', options: [['warn', 'Warnung (z. B. Nummernkreis wird knapp)'], ['error', 'nur Fehler (z. B. Übertragung gescheitert)']] },
@@ -549,6 +785,8 @@ async function settings(box) {
       h('div.panel-b.stack', pod.el, h('div.small.muted', 'Fragt den Status offener Sendungen bei DHL (Shipment Tracking – Unified, eigener API-Key/Kontingent im Konto), GLS (ShipIT Tracking) und DPD (ParcelLifeCycle) ab und speichert den Zustellnachweis. Zugestellte Sendungen werden nicht mehr abgefragt.'))),
     h('div.panel', h('div.panel-h', h('h2', 'Frachtkosten (FCC)'), h('div.actions', h('button.btn.primary', { onclick: () => save('fcc', { tolerance: fccForm.get() }) }, 'Speichern'))),
       h('div.panel-b.stack', fccForm.el, h('div.small.muted', 'Preislisten und den monatlichen Kraftstoffzuschlag pflegt ihr unter ', h('a', { href: '#/frachtkosten/preise' }, 'Frachtkosten → Preislisten'), '.'))),
+    h('div.panel', h('div.panel-h', h('h2', 'Versandmaske'), h('div.actions', h('button.btn.primary', { onclick: () => save('shipMask', shipForm.get()) }, 'Speichern'))),
+      h('div.panel-b.stack', shipForm.el, h('div.small.muted', 'Ohne die Knöpfe zeigt der Empfänger nur die Hausadresse. Packstation, Postfiliale und PaketShop werden erkannt, sobald man sie in die Straße schreibt (z. B. „Packstation 123“, „Postfiliale 502“, „PaketShop 2760…“) – die passenden Felder erscheinen dann automatisch.'))),
     h('div.panel', h('div.panel-h', h('h2', 'Warnungen per E-Mail'), h('div.actions',
       h('button.btn', { onclick: async () => { const r = await post('/admin/alerts/test-mail', { to: alertForm.get().mailTo }); toast(r.message, r.ok ? 'ok' : 'err', 7000); } }, 'Testmail'),
       h('button.btn.primary', { onclick: () => save('alerts', alertForm.get()) }, 'Speichern'))),
@@ -561,11 +799,21 @@ async function settings(box) {
 async function system(box) {
   const s = await get('/admin/system');
   const mb = (b) => `${nf(b / 1048576, 1)} MB`;
+  const upCmd = `${/^[A-Za-z]:/.test(s.programDir || '') ? 'cd /d' : 'cd'} ${s.programDir}\ngit pull\nnpm start`;
   box.append(h('div.grid.g2',
     h('div.panel', h('div.panel-h', h('h2', 'Server')), h('div.panel-b', h('table.list.compact', h('tbody',
-      [['Node.js', s.node], ['System', s.platform], ['Rechner', s.hostname], ['Laufzeit', `${Math.floor(s.uptimeSec / 3600)} h ${Math.floor(s.uptimeSec % 3600 / 60)} min`], ['Speicher', `${s.memoryMb} MB`], ['Datenverzeichnis', s.dataDir], ['Datenbank', mb(s.dbSize)],
+      [['Version', [s.version || '–', s.commit?.hash ? h('span.muted.small', ` · Stand ${s.commit.hash}${s.commit.branch ? ` (${s.commit.branch})` : ''}`) : null, h('span.muted.small', ` · Schema ${s.schema}`)]], ['Programmordner', h('span.mono.small', s.programDir)], ['Node.js', s.node], ['System', s.platform], ['Rechner', s.hostname], ['Laufzeit', `${Math.floor(s.uptimeSec / 3600)} h ${Math.floor(s.uptimeSec % 3600 / 60)} min`], ['Speicher', `${s.memoryMb} MB`], ['Datenverzeichnis', s.dataDir], ['Datenbank', mb(s.dbSize)],
         ['PDF→ZPL (pdftoppm)', s.pdftoppm ? h('span.tag.ok', 'verfügbar') : h('span.tag.warn', 'nicht installiert – PDF kann nicht auf ZPL-Drucker umgewandelt werden')]].map(([k, v]) => h('tr', h('td.muted', k), h('td', v))))))),
     h('div.panel', h('div.panel-h', h('h2', 'Datenbestand'), h('div.actions', h('a.btn.primary', { href: '/api/v1/admin/backup' }, 'Datensicherung herunterladen'))),
       h('div.panel-b.stack', h('table.list.compact', h('tbody', Object.entries(s.counts).map(([k, v]) => h('tr', h('td.muted', { shipments: 'Sendungen', parcels: 'Packstücke', documents: 'Dokumente', app_log: 'Anwendungsprotokoll', comm_log: 'Kommunikationsprotokoll', audit_log: 'Audit', orders: 'Aufträge', addresses: 'Adressen' }[k] || k), h('td.num', nf(v, 0)))))),
-        h('div.small.muted', 'Die Sicherung enthält die verschlüsselten Zugangsdaten. Zum Wiederherstellen wird zusätzlich data/secret.key (bzw. VZ_SECRET) gebraucht.')))));
+        h('div.small.muted', 'Die Sicherung enthält die verschlüsselten Zugangsdaten. Zum Wiederherstellen wird zusätzlich data/secret.key (bzw. VZ_SECRET) gebraucht.')))),
+    h('div.panel', h('div.panel-h', h('h2', 'Upgrade auf eine neue Version'), h('div.actions', h('a.btn.sm', { href: '#/hilfe/upgrade' }, 'Ausführliche Anleitung'))),
+      h('div.panel-b.stack',
+        h('ol.small', { style: { margin: 0, paddingLeft: '20px' } },
+          h('li', 'Datensicherung herunterladen (Knopf oben) und ', h('code', 'data/secret.key'), ' kopieren.'),
+          h('li', 'Server stoppen (Fenster schließen bzw. Dienst stoppen).'),
+          h('li', 'Im Programmordner ', h('code', 'git pull'), ' ausführen.'),
+          h('li', 'Server starten (', h('code', 'npm start'), ' / start-windows.cmd / Dienst) – Datenbank-Änderungen laufen automatisch.'),
+          h('li', 'Hier prüfen: Version und Stand sind neu; unter Einstellungen → Einrichtung ist alles grün.')),
+        h('pre.code', upCmd), h('div.row', h('button.btn.sm', { onclick: () => copy(upCmd) }, 'Befehle kopieren')))));
 }

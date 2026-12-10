@@ -1,4 +1,5 @@
 // Sendungen: anlegen, prüfen, stornieren, nachdrucken, suchen
+import { markAccount } from './masterdata.js';
 import { q, json, tx, getSetting } from '../db.js';
 import { getCarrier, impl, localLabels } from '../carriers/index.js';
 import { loadAccount, getClient, listAccounts, getStation } from './masterdata.js';
@@ -261,7 +262,10 @@ export async function createShipment(input, user, { source = 'dialog' } = {}) {
   const logMark = q.get('SELECT COALESCE(MAX(id), 0) AS m FROM comm_log').m;
   try {
     result = await impl(s.account).createShipment(ctxFor(s.account), s, { labelSpec });
+    markAccount(s.account.id, true);
   } catch (e) {
+    // fachliche Ablehnung (z. B. PLZ falsch) sagt nichts über die Verbindung – nur technische Fehler merken
+    if (!e.carrierError || isRetryable(e)) markAccount(s.account.id, false, e.message);
     if (isRetryable(e) && queueEnabled(s.account) && input.allowQueue !== false) {
       // Notbetrieb: Sendung puffern und automatisch nachsenden, sobald der Frachtführer wieder erreichbar ist
       const pending = { input: { ...input, clientId: s.clientId, stationId: s.station?.id ?? input.stationId, print: input.print }, username: user?.username, userClientId: user?.clientId ?? null, labelSpec, printerId: printer?.id ?? null };

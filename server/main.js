@@ -3,7 +3,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { config, ROOT } from './config.js';
 import * as db from './db.js';
-import { q } from './db.js';
+import { q, getSetting, setSetting } from './db.js';
 import { Router, HttpError, readJson, readBody, sendJson, serveStatic, clientIp } from './http.js';
 import { authenticate, requireRole, ensureAdmin } from './auth.js';
 import { log } from './log.js';
@@ -33,7 +33,7 @@ const SECURITY_HEADERS = {
 function seed() {
   ensureAdmin();
   seedRates();
-  if (q.get('SELECT COUNT(*) AS n FROM clients').n) return;
+  if (q.get('SELECT COUNT(*) AS n FROM clients').n) { seedExtras(); return; }
   const clientId = q.insert('clients', {
     code: 'HAUPT', name: 'Mein Unternehmen',
     sender: { name1: 'Mein Unternehmen GmbH', street: 'Bitte unter Einstellungen pflegen', houseNo: '1', postalCode: '80331', city: 'München', country: 'DE', email: 'versand@example.com', phone: '+49 89 0000000' },
@@ -41,9 +41,31 @@ function seed() {
   });
   saveAccount({ clientId, carrier: 'dhl', name: 'DHL (Simulation)', mode: 'simulation', config: {} });
   saveAccount({ clientId, carrier: 'gls', name: 'GLS (Simulation)', mode: 'simulation', config: {} });
-  const printerId = q.insert('printers', { name: 'Browser (PDF)', driver: 'browser', language: 'PDF', dpi: 203, config: { labelWidth: 103, labelHeight: 150 } });
+  const printerId = q.insert('printers', { name: 'Browser (PDF)', driver: 'browser', language: 'PDF', dpi: 203, config: { labelWidth: 105, labelHeight: 148 } });
   q.insert('stations', { name: 'Packplatz 1', client_id: clientId, label_printer_id: printerId });
-  log.info('system', 'Erststart: Beispiel-Mandant, Simulationskonten (DHL, GLS), Browser-Drucker und Packplatz angelegt');
+  seedExtras();
+  log.info('system', 'Erststart: Beispiel-Mandant, Simulationskonten (DHL, GLS, DPD), Drucker und Packplatz angelegt');
+}
+
+/** Einmalig nachgereicht (auch für bestehende Installationen): DPD-Simulationskonto und ZPL-Testdrucker */
+function seedExtras() {
+  const done = getSetting('seeded', {});
+  const clientId = q.get('SELECT id FROM clients ORDER BY id LIMIT 1')?.id;
+  if (!done.dpd && clientId) {
+    if (!q.get("SELECT 1 FROM carrier_accounts WHERE carrier = 'dpd'")) {
+      saveAccount({ clientId, carrier: 'dpd', name: 'DPD (Simulation)', mode: 'simulation', config: { connection: 'online' } });
+      log.info('system', 'DPD-Konto (Simulation) angelegt');
+    }
+    done.dpd = true;
+  }
+  if (!done.testPrinter) {
+    if (!q.get("SELECT 1 FROM printers WHERE driver = 'file' AND language = 'ZPL'")) {
+      q.insert('printers', { name: 'Testdrucker ZPL (Datei)', driver: 'file', language: 'ZPL', dpi: 203, config: { directory: path.join(config.dataDir, 'testdrucker'), labelWidth: 105, labelHeight: 148 } });
+      log.info('system', `ZPL-Testdrucker angelegt (schreibt nach ${path.join(config.dataDir, 'testdrucker')})`);
+    }
+    done.testPrinter = true;
+  }
+  setSetting('seeded', done);
 }
 
 export function createApp() {

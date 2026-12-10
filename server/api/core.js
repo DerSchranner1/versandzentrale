@@ -21,6 +21,8 @@ import { notifyShipment } from '../services/mail.js';
 import { audit } from '../log.js';
 import { listAlerts, resolveAlertById } from '../services/alerts.js';
 import { str } from '../util.js';
+import { lookupOrder } from '../services/interfaces.js';
+import { helpIndex, helpPage } from '../services/help.js';
 
 const MIME = { PDF: 'application/pdf', ZPL: 'text/plain; charset=utf-8', PNG: 'image/png' };
 const EXT = { PDF: 'pdf', ZPL: 'zpl', PNG: 'png' };
@@ -69,6 +71,8 @@ export function registerCore(r) {
   });
 
   // --- Stammdaten für die Oberfläche ------------------------------------------
+  r.get('/api/v1/help', { role: 'leser' }, ({ user }) => helpIndex(user));
+  r.get('/api/v1/help/:name', { role: 'leser' }, ({ user, params }) => helpPage(params.name, user));
   r.get('/api/v1/meta', { role: 'leser' }, ({ user }) => {
     const clients = listClients().filter(c => c.active && (!user.clientId || c.id === user.clientId));
     return {
@@ -79,7 +83,7 @@ export function registerCore(r) {
       stations: q.all('SELECT * FROM stations WHERE active = 1 ORDER BY name').map(s => ({ id: s.id, name: s.name, clientId: s.client_id, labelPrinterId: s.label_printer_id, documentPrinterId: s.document_printer_id, settings: json(s.settings, {}) })),
       printers: q.all('SELECT id, name, driver, language, dpi, config, last_status FROM printers WHERE active = 1 ORDER BY name').map(p => ({ ...p, config: (({ host, port, labelWidth, labelHeight }) => ({ host, port, labelWidth, labelHeight }))(json(p.config, {})) })),
       coverAddresses: q.all("SELECT id, client_id, name1, city FROM addresses WHERE type = 'cover' ORDER BY name1"),
-      settings: { weightTolerancePercent: getSetting('weightTolerancePercent', 10), scale: getSetting('scale', {}) },
+      settings: { weightTolerancePercent: getSetting('weightTolerancePercent', 10), scale: getSetting('scale', {}), shipMask: { addressTypeButtons: false, ...getSetting('shipMask', {}) } },
     };
   });
 
@@ -175,10 +179,11 @@ export function registerCore(r) {
       JOIN documents d ON d.id = j.document_id WHERE (:s IS NULL OR j.status = :s) ORDER BY j.id DESC LIMIT 100`, { s: query.status || null }));
 
   // --- Aufträge & Adressbuch ----------------------------------------------------
-  r.get('/api/v1/orders/lookup', { role: 'leser' }, ({ user, query }) => {
+  r.get('/api/v1/orders/lookup', { role: 'leser' }, async ({ user, query }) => {
     const ref = str(query.reference);
     if (!ref) throw badRequest('Referenz fehlt');
-    const order = imp.findOrder(ref, user.clientId);
+    let order = imp.findOrder(ref, user.clientId);
+    if (!order && await lookupOrder(ref, user.clientId, user)) order = imp.findOrder(ref, user.clientId);
     const shipments = q.all("SELECT id, status, tracking_numbers, carrier, created_at FROM shipments WHERE reference = ? AND status != 'cancelled' ORDER BY id DESC LIMIT 5", ref);
     if (!order && !shipments.length) throw new HttpError(404, `Kein Auftrag zur Referenz „${ref}“`);
     return { order, shipments };

@@ -39,7 +39,7 @@ cd versandzentrale
 npm start
 ```
 
-Dann <http://localhost:8080> öffnen. Ist Port 8080 belegt oder gesperrt, weicht der Server auf 8081, 8082 … aus und zeigt die Adresse an; fest einstellen lässt er sich mit `VZ_PORT`. Beim ersten Start legt der Server den Benutzer **admin** an und schreibt das Erstpasswort in die Konsole (oder `VZ_ADMIN_PASSWORD` vorher setzen). Passwort vergessen oder Konsole schon zu: im Programmordner `npm run reset-admin` – das setzt ein neues Passwort und zeigt es an. Es gibt sofort einen Beispiel-Mandanten, je ein DHL- und GLS-Konto im Simulationsmodus, einen Browser-Drucker und „Packplatz 1“ – man kann also direkt eine Sendung durchspielen.
+Dann <http://localhost:8080> öffnen. Ist Port 8080 belegt oder gesperrt, weicht der Server auf 8081, 8082 … aus und zeigt die Adresse an; fest einstellen lässt er sich mit `VZ_PORT`. Beim ersten Start legt der Server den Benutzer **admin** an und schreibt das Erstpasswort in die Konsole (oder `VZ_ADMIN_PASSWORD` vorher setzen). Passwort vergessen oder Konsole schon zu: im Programmordner `npm run reset-admin` – das setzt ein neues Passwort und zeigt es an. Es gibt sofort einen Beispiel-Mandanten, je ein DHL-, DPD- und GLS-Konto im Simulationsmodus, einen Browser-Drucker, einen **„Testdrucker ZPL (Datei)“** (schreibt die Etiketten nach `data/testdrucker`, A6) und „Packplatz 1“ – man kann also direkt eine Sendung durchspielen. Danach führt **Einstellungen → Einrichtung** Schritt für Schritt zum Echtbetrieb (mit Status je Schritt), und **Hilfe & Doku** in der Navigation zeigt alle Anleitungen direkt in der Oberfläche.
 
 **Windows:**
 
@@ -64,7 +64,14 @@ docker compose up -d
 docker compose logs | grep Passwort
 ```
 
+## Upgrade
+
+Dienst stoppen → Datensicherung (*Einstellungen → System*) plus `data/secret.key` → im Programmordner `git pull` → wieder starten. Datenbank-Änderungen laufen beim Start automatisch. Ausführlich, auch für Docker und bei Problemen: [docs/UPGRADE.md](docs/UPGRADE.md) bzw. *Hilfe & Doku → Upgrade*.
+
 ## Einrichten in fünf Schritten
+
+Geführt geht das unter **Einstellungen → Einrichtung** (Checkliste mit Status, Sprung direkt in den jeweiligen Dialog, Assistent für API-Schlüssel).
+
 
 1. **Einstellungen → Mandanten:** echte Absenderadresse eintragen (erscheint auf dem Etikett), ggf. abweichende Retourenadresse.
 2. **Einstellungen → Frachtführer-Konten:** Zugangsdaten hinterlegen und den Modus von *Simulation* auf *Testumgebung* stellen, „Verbindung testen“, ein paar Testsendungen machen, dann auf *Produktiv*.

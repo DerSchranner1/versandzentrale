@@ -16,6 +16,7 @@ const ROUTES = [
   { path: 'frachtkosten', title: 'Frachtkosten', grp: 'Daten', role: 'leser', load: () => import('./views/freight.js') },
   { path: 'protokoll', title: 'Protokolle', grp: 'Administration', role: 'admin', load: () => import('./views/logs.js') },
   { path: 'admin', title: 'Einstellungen', grp: 'Administration', role: 'admin', load: () => import('./views/admin.js') },
+  { path: 'hilfe', title: 'Hilfe & Doku', grp: 'Hilfe', role: 'leser', load: () => import('./views/help.js') },
 ];
 
 const LOGO = '<svg viewBox="0 0 32 32"><path d="M8 11l8-4 8 4v10l-8 4-8-4z" fill="none" stroke="#f4b740" stroke-width="2.2" stroke-linejoin="round"/><path d="M8 11l8 4 8-4M16 15v10" fill="none" stroke="#f4b740" stroke-width="2.2" stroke-linejoin="round"/></svg>';
@@ -44,7 +45,10 @@ function loginView(message) {
       h('label.field', h('span', 'Benutzer'), user),
       h('label.field', h('span', 'Passwort'), pw),
       err,
-      h('button.btn.primary', { type: 'submit', style: { height: '36px', justifyContent: 'center' } }, 'Anmelden')))));
+      h('button.btn.primary', { type: 'submit', style: { height: '36px', justifyContent: 'center' } }, 'Anmelden'),
+      h('details.small.muted', h('summary', 'Passwort vergessen?'),
+        h('div', { style: { marginTop: '6px' } }, 'Benutzer: den Administrator bitten, das Passwort unter Einstellungen → Benutzer neu zu setzen.'),
+        h('div', { style: { marginTop: '6px' } }, 'Administrator: auf dem Server im Programmordner ', h('code', 'npm run reset-admin'), ' ausführen – das setzt ein neues Passwort für „admin“ und zeigt es an. Beim ersten Start steht das Erstpasswort in der Konsole.'))))));
   setTimeout(() => user.focus(), 20);
 }
 
@@ -112,6 +116,7 @@ async function route() {
   shell.title.textContent = r.title;
   document.title = `${r.title} · versandzentrale`;
   if (cleanup) { try { cleanup(); } catch { /* */ } cleanup = null; }
+  document.querySelectorAll('.modal-bg').forEach(m => m.remove());
   const view = await r.load();
   clear(shell.main);
   try { cleanup = await view.render(shell.main, rest.map(decodeURIComponent)) || null; }

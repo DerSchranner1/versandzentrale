@@ -20,6 +20,8 @@ export function accountRow(r, withSecrets = false) {
   const out = {
     id: r.id, clientId: r.client_id, carrier: r.carrier, carrierName: carrier.name, name: r.name, mode: r.mode,
     config: json(r.config, {}), autoCloseTime: r.auto_close_time, active: !!r.active, updatedAt: r.updated_at,
+    // Status: letzter Erfolg/Fehler im Betrieb, letzter Verbindungstest, letzter SFTP-Test
+    status: { okAt: r.last_ok_at || null, errorAt: r.last_error_at || null, error: r.last_error || null, check: json(r.last_check, null), transferCheck: json(r.transfer_check, null) },
   };
   if (withSecrets) out.secrets = secrets;
   else out.secretsSet = Object.fromEntries(carrier.accountFields.filter(f => f.secret).map(f => [f.key, !!secrets[f.key]]));
@@ -74,3 +76,14 @@ export function stationRow(r) {
   return { id: r.id, name: r.name, clientId: r.client_id, labelPrinterId: r.label_printer_id, documentPrinterId: r.document_printer_id, settings: json(r.settings, {}), active: !!r.active };
 }
 export function getStation(id) { return id ? stationRow(q.get('SELECT * FROM stations WHERE id = ?', id)) : null; }
+
+/** Betriebsstatus eines Kontos merken (Sendung angelegt bzw. abgelehnt/nicht erreichbar) */
+export function markAccount(id, ok, error) {
+  if (ok) q.run("UPDATE carrier_accounts SET last_ok_at = datetime('now') WHERE id = ?", id);
+  else q.run("UPDATE carrier_accounts SET last_error_at = datetime('now'), last_error = ? WHERE id = ?", String(error || '').slice(0, 300), id);
+}
+/** Ergebnis eines Tests (Verbindung bzw. SFTP) am Konto speichern */
+export function markAccountCheck(id, kind, ok, message) {
+  const col = kind === 'transfer' ? 'transfer_check' : 'last_check';
+  q.run(`UPDATE carrier_accounts SET ${col} = ? WHERE id = ?`, JSON.stringify({ ok: !!ok, at: new Date().toISOString(), message: String(message || '').slice(0, 300) }), id);
+}

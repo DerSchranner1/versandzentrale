@@ -370,6 +370,7 @@ async function handle(method, pq, body) {
       { id: 'tcp', ok: false, text: `Keine Verbindung zu ${host}:22 innerhalb von 20 s – vermutlich blockiert die Firewall ausgehend Port 22 (oder Servername/Port falsch)`, ms: 20000 },
       { id: 'demo', ok: true, text: 'Demo: So sieht es aus, wenn die Firewall Port 22 sperrt. Tipp: anderen Servernamen eintragen (z. B. sftp.test.de) und erneut testen – dann zeigt die Demo einen erfolgreichen Ablauf.', ms: 0 }] });
   }
+  if (path === '/admin/apikeys' && method === 'POST') { demoNotice(); return json({ id: 0, key: 'vz_DEMO_nur_Anzeige_kein_echter_Schluessel_0000' }); }
   if (/^\/admin\/(accounts|printers|interfaces)\/\d+\/test$/.test(path)) return json({ ok: true, message: 'Demo: Verbindung wird nicht wirklich geprüft' });
   if (/^\/admin\/printers\/\d+\/test$/.test(path)) return json({ print: [{ status: 'done' }] });
   demoNotice();
