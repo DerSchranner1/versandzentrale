@@ -17,6 +17,7 @@ import { hasPdftoppm } from '../docs/zpl.js';
 import { audit } from '../log.js';
 import { setupStatus } from '../services/setup.js';
 import * as mcp from '../mcp.js';
+import { VERSION } from '../version.js';
 import { str } from '../util.js';
 import { listRanges, saveRange } from '../services/numbers.js';
 import { importRouting, routingInfo } from '../carriers/dpd/routing.js';
@@ -319,7 +320,7 @@ export function registerAdmin(r) {
     return {
       node: process.version, platform: `${os.type()} ${os.release()}`, hostname: os.hostname(), uptimeSec: Math.round(process.uptime()),
       dataDir: config.dataDir, dbSize, counts, pdftoppm: await hasPdftoppm(), memoryMb: Math.round(process.memoryUsage().rss / 1048576),
-      version: readVersion(), schema: q.get('PRAGMA user_version').user_version, programDir: ROOT, commit: gitCommit(),
+      version: VERSION, schema: q.get('PRAGMA user_version').user_version, programDir: ROOT, commit: gitCommit(),
     };
   });
   r.get('/api/v1/admin/backup', A, ({ user, res }) => {
@@ -332,9 +333,6 @@ export function registerAdmin(r) {
   });
 }
 
-function readVersion() {
-  try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version; } catch { return null; }
-}
 /** Aktueller Git-Stand des Programmordners (ohne git aufzurufen) – für die Upgrade-Hilfe */
 function gitCommit() {
   try {

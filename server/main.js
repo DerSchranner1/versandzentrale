@@ -7,6 +7,7 @@ import { q, getSetting, setSetting } from './db.js';
 import { Router, HttpError, readJson, readBody, sendJson, serveStatic, clientIp } from './http.js';
 import { authenticate, requireRole, ensureAdmin } from './auth.js';
 import { handleMcp } from './mcp.js';
+import { VERSION } from './version.js';
 import { log } from './log.js';
 import { registerCore } from './api/core.js';
 import { registerAdmin } from './api/admin.js';
@@ -109,7 +110,7 @@ export function createApp() {
         if (['print-agent.js', 'windows/raw-print.ps1', 'windows/scale-read.ps1', 'agent-config.example.json'].includes(f) && serveStatic(res, AGENT, f)) return;
         throw new HttpError(404, 'Nicht gefunden');
       }
-      if (url.pathname === '/health') return sendJson(res, 200, { ok: true, uptime: Math.round(process.uptime()) });
+      if (url.pathname === '/health') return sendJson(res, 200, { ok: true, version: VERSION, uptime: Math.round(process.uptime()) });
       if (serveStatic(res, PUBLIC, url.pathname === '/' ? 'index.html' : url.pathname)) return;
       // SPA: alle anderen Pfade liefern die Oberfläche
       if (!path.extname(url.pathname)) { serveStatic(res, PUBLIC, 'index.html'); return; }
@@ -148,7 +149,7 @@ export function start(opts = {}) {
   });
   server.on('listening', () => {
     const addr = server.address();
-    log.info('system', `versandzentrale läuft auf http://${host === '0.0.0.0' ? 'localhost' : host}:${addr.port}`);
+    log.info('system', `versandzentrale ${VERSION} läuft auf http://${host === '0.0.0.0' ? 'localhost' : host}:${addr.port}`);
     if (!fixed && addr.port !== port) console.log(`\n  → Im Browser öffnen: http://localhost:${addr.port}\n`);
   });
   server.listen(port, host);

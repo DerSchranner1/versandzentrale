@@ -23,6 +23,7 @@ import { listAlerts, resolveAlertById } from '../services/alerts.js';
 import { str } from '../util.js';
 import { lookupOrder } from '../services/interfaces.js';
 import { helpIndex, helpPage } from '../services/help.js';
+import { VERSION } from '../version.js';
 
 const MIME = { PDF: 'application/pdf', ZPL: 'text/plain; charset=utf-8', PNG: 'image/png' };
 const EXT = { PDF: 'pdf', ZPL: 'zpl', PNG: 'png' };
@@ -76,7 +77,7 @@ export function registerCore(r) {
   r.get('/api/v1/meta', { role: 'leser' }, ({ user }) => {
     const clients = listClients().filter(c => c.active && (!user.clientId || c.id === user.clientId));
     return {
-      version: process.env.npm_package_version || '0.1.0',
+      version: VERSION,
       carriers: carrierInfo(),
       clients,
       accounts: listAccounts({ activeOnly: true }).filter(a => !user.clientId || a.clientId === user.clientId).map(a => ({ id: a.id, clientId: a.clientId, carrier: a.carrier, carrierName: a.carrierName, name: a.name, mode: a.mode })),

@@ -572,7 +572,7 @@ export function render(root) {
       const zpl = await (await fetch(url)).text();
       const p = printer(st()?.labelPrinterId);
       const canvases = await renderZpl(zpl, { dpmm: (p?.dpi || 203) >= 300 ? 11.81 : 8 });
-      clear(box, h('div.stack', canvases.slice(0, 2).map(c => { c.style.width = '330px'; return c; }), h('div.small.muted', 'ZPL-Vorschau (2D-Codes vereinfacht)')));
+      clear(box, h('div.stack', canvases.slice(0, 2).map(c => { c.style.width = '330px'; return c; }), h('div.small.muted', 'ZPL-Vorschau – maßgeblich ist der Ausdruck')));
     } catch (e) { clear(box, h('span.muted', `Keine Vorschau: ${e.message}`)); }
   }
 

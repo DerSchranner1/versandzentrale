@@ -1,12 +1,9 @@
 // KI-Zugang über MCP (Model Context Protocol, Transport „Streamable HTTP“, JSON-Antworten ohne SSE).
 // Endpunkt: POST /mcp mit „Authorization: Bearer mcp_…“ oder POST /mcp/<Token> (für Clients ohne eigene Kopfzeilen, z. B. claude.ai).
 // Jeder Zugang hat eigene Zugangsdaten und Rechte (Einstellungen → Schnittstellen → KI-Zugang (MCP)); jeder Werkzeugaufruf landet im Protokoll.
-import fs from 'node:fs';
-import path from 'node:path';
 import { q, json, getSetting } from './db.js';
 import { sha256, randomToken } from './crypto.js';
 import { HttpError, readBody, sendJson } from './http.js';
-import { ROOT } from './config.js';
 import { audit, log } from './log.js';
 import { searchShipments, shipmentDetail, createShipment, cancelShipment, validateShipment } from './services/shipments.js';
 import { trackingInfo, trackShipment } from './services/tracking.js';
@@ -15,6 +12,7 @@ import { quote } from './services/rates.js';
 import { findOrder, importOrders } from './services/importer.js';
 import { listAlerts } from './services/alerts.js';
 import { routingInfo } from './carriers/dpd/routing.js';
+import { VERSION } from './version.js';
 
 export const MCP_PERMISSIONS = [
   ['lesen', 'Lesen: Sendungen, Status/Zustellnachweis, Aufträge, Statistik, Preisvergleich'],
@@ -24,7 +22,6 @@ export const MCP_PERMISSIONS = [
   ['diagnose', 'Systemstatus: Warnungen, Routendatenbank, Datenübertragungen'],
 ];
 const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
-const VERSION = (() => { try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version; } catch { return '0'; } })();
 
 export const mcpSettings = () => ({ enabled: false, publicUrl: '', rateLimit: 120, ...getSetting('mcp', {}) });
 

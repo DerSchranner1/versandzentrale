@@ -163,7 +163,9 @@ export function geoRoute(info, { sendingDepot, serviceCode, country, postalCode,
   const code = String(serviceCode).padStart(3, '0');
   const svc = q.get("SELECT * FROM dpd_services WHERE code = ? OR (ltrim(code, '0') = ltrim(?, '0') AND ltrim(?, '0') <> '') ORDER BY length(code) DESC", code, code, code);
   if (!svc) throw new CarrierError(`DPD: Servicecode (SOCode) ${code} unbekannt`);
-  const pc = cRow.no_postcode ? '' : pcNorm(postalCode);
+  // Die PLZ immer verwenden, wenn eine da ist: das Kennzeichen FlagPostCodeNo im COUNTRY-Satz ist je Datei unterschiedlich belegt
+  // und darf nicht dazu führen, dass nur noch Routen ohne PLZ-Bereich gefunden werden.
+  const pc = pcNorm(postalCode);
   if (!pc && !cRow.no_postcode) throw new CarrierError('DPD: Postleitzahl fehlt');
   const ph = codes.map(() => '?').join(',');
   // Bereichssuche: Kandidaten über den Index (Land, PLZ-Beginn) – rückwärts ab der PLZ, Ende muss ≥ PLZ sein
@@ -208,6 +210,7 @@ export function geoDiagnose({ country, postalCode, serviceCode, sendingDepot }) 
   const matching = [...q.all(`SELECT * FROM dpd_geo_routes WHERE country IN (${ph}) AND (begin_pc = '' OR begin_pc IS NULL)`, ...codes), ...near]
     .filter(r => pcIn(pc, r.begin_pc, r.end_pc));
   const row = (r) => ({ bu: r.bu, country: r.country, trade: r.trade_status, from: r.begin_pc, to: r.end_pc, socodes: r.socodes, soascodes: r.soascodes, priority: r.priority, dDepot: r.d_depot, sSort: r.s_sort, dSort: r.d_sort, serviceOk: serviceMatch(r, code) });
+  const byPlz = matching.length;
   let result = null, error = null;
   try { result = geoRoute(getInfo(), { sendingDepot, serviceCode: code, country: cc, postalCode, shipDate: null }); } catch (e) { error = e.message; }
   return {
@@ -215,6 +218,6 @@ export function geoDiagnose({ country, postalCode, serviceCode, sendingDepot }) 
     services: q.all('SELECT code, text, mark FROM dpd_services ORDER BY code LIMIT 60'),
     routesForCountry: total, countryValues, matching: matching.slice(0, 40).map(row), sample: near.slice(0, 8).map(row),
     sendingDepot: q.get('SELECT depot, depot_str, name1, city, bu FROM dpd_depots WHERE depot = ? OR depot_str = ?', String(sendingDepot || ''), String(sendingDepot || '')),
-    result, error,
+    result, error, flagNoPostcode: !!cRow?.no_postcode, code, matchingCount: byPlz, 
   };
 }

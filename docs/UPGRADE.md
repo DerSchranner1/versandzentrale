@@ -4,7 +4,7 @@ Kurz: **Dienst stoppen → sichern → `git pull` → starten.** Datenbank-Ände
 
 ## 1 · Version prüfen
 
-Die laufende Version steht unten links in der Navigation und unter *Einstellungen → System*. Was sich geändert hat: Commit-Liste auf GitHub (`https://github.com/DerSchranner1/versandzentrale/commits/main`).
+Die laufende Version steht unten links in der Navigation, unter *Einstellungen → System* und in der Startmeldung. Was sich geändert hat: [CHANGELOG.md](../CHANGELOG.md) (auch unter *Hilfe & Doku → Änderungen*) und die Pull Requests auf GitHub (`https://github.com/DerSchranner1/versandzentrale/pulls?q=is%3Apr`) – jede Änderung kommt als eigene PR mit Beschreibung.
 
 ## 2 · Sichern (immer)
 
