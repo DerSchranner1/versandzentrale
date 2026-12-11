@@ -4,6 +4,11 @@ Neue Versionen kommen als Pull Request auf GitHub (Branch → PR → Merge nach 
 
 Versionsschema: `Haupt.Funktion.Korrektur` – Korrektur (0.2.**1**) = Fehlerbehebung, Funktion (0.**3**.0) = neue Funktionen, beides ohne Handarbeit beim Upgrade (Datenbank passt sich beim Start an).
 
+## 0.2.1 – 11.12.2026
+
+**Behoben**
+- ZPL-Vorschau (z. B. GLS-Etikett): DataMatrix-Codes werden echt gezeichnet statt als schraffierte Platzhalter; Einstellungsblöcke ohne Inhalt (`^XA^CI28^XZ`) ergeben keine zweite leere Seite mehr; gespeicherte Formate (`^DF`/`^XF` mit `^FN`-Feldern) werden aufgelöst; Bitmap-Schriften A–H in richtiger Größe; ohne `^LL` wird auf die Etikettenhöhe gekürzt.
+
 ## 0.2.0 – 11.12.2026
 
 **Neu**

@@ -1,6 +1,35 @@
-// ZPL-Vorschau im Browser (Teilmenge: Text, Rahmen, Grafiken ^GF, Code 128, 2/5 interleaved; 2D-Codes als Platzhalter).
-// Für die Kontrolle am Packplatz gedacht – maßgeblich ist der Ausdruck.
+// ZPL-Vorschau im Browser (Teilmenge: Text, Rahmen, Grafiken ^GF, Code 128, 2/5 interleaved, DataMatrix ^BX,
+// gespeicherte Formate ^DF/^XF; andere 2D-Codes als Platzhalter). Für die Kontrolle am Packplatz – maßgeblich ist der Ausdruck.
 import { bars } from '/shared/code128.js';
+import { encode as dataMatrix } from '/shared/datamatrix.js';
+
+// Standardgrößen der Bitmap-Schriften A–H bei 203 dpi (Höhe, Breite in Punkten)
+const BITMAP_FONTS = { A: [9, 5], B: [11, 7], C: [18, 10], D: [18, 10], E: [28, 15], F: [26, 13], G: [60, 40], H: [21, 13] };
+
+/** ^DF-Formate auflösen: Formatblöcke merken, ^XF-Aufrufe mit den ^FN-Werten füllen, leere Blöcke weglassen */
+function expandFormats(zpl) {
+  const blocks = String(zpl).split(/\^XZ/i).filter(b => /\^XA/i.test(b));
+  const formats = {};
+  const out = [];
+  for (const b of blocks) {
+    const df = /\^DF([^,^]+?)\^FS/i.exec(b);
+    if (df) { formats[df[1].replace(/^[A-Z]:/i, '').toUpperCase()] = b.slice(df.index + df[0].length); continue; }
+    const xf = /\^XF([^,^]+?)\^FS/i.exec(b);
+    if (xf) {
+      const fmt = formats[xf[1].replace(/^[A-Z]:/i, '').toUpperCase()];
+      if (fmt !== undefined) {
+        const values = {};
+        for (const m of b.matchAll(/\^FN(\d+)\s*\^FD([\s\S]*?)\^FS/gi)) values[m[1]] = m[2];
+        const head = b.slice(0, xf.index).replace(/\^XA/i, '');
+        out.push(`^XA${head}${fmt.replace(/\^FN(\d+)(\^FD[^^]*)?/gi, (m, n, def) => (values[n] !== undefined ? `^FD${values[n]}` : (def || '^FD')))}`);
+        continue;
+      }
+    }
+    out.push(b);
+  }
+  // Blöcke ohne druckbaren Inhalt (nur Einstellungen wie ^CI, ^MM, ~JS …) ergeben keine Seite
+  return out.filter(b => /\^(FD|FV|GB|GF|GC|GD|GE|XG)/i.test(b));
+}
 
 function tokenize(zpl) {
   const out = [];
@@ -100,12 +129,14 @@ function decodeFH(text, ch) {
  */
 export async function renderZpl(zpl, opts = {}) {
   const dpmm = opts.dpmm || 8;
-  const labels = String(zpl).split(/\^XZ/i).filter(s => /\^XA/i.test(s));
+  const labels = expandFormats(zpl);
   const canvases = [];
   for (const lab of labels) {
     const tokens = tokenize(lab);
     let pw = Math.round((opts.widthMm || 103) * dpmm), ll = Math.round((opts.heightMm || 199) * dpmm);
-    for (const t of tokens) { if (t.code === 'PW') pw = +t.arg.split(',')[0] || pw; if (t.code === 'LL') ll = +t.arg.split(',')[0] || ll; }
+    let hasLL = false;
+    for (const t of tokens) { if (t.code === 'PW') pw = +t.arg.split(',')[0] || pw; if (t.code === 'LL') { ll = +t.arg.split(',')[0] || ll; hasLL = true; } }
+    let maxY = 0;
     const cv = document.createElement('canvas');
     cv.width = pw; cv.height = ll;
     const ctx = cv.getContext('2d');
@@ -115,6 +146,7 @@ export async function renderZpl(zpl, opts = {}) {
     const draw = (fn, w, h, o) => {
       ctx.save();
       const [x, y] = [st.lh[0] + st.fo[0], st.lh[1] + st.fo[1]];
+      maxY = Math.max(maxY, (o === 'R' || o === 'B') ? y + w : (st.ft ? y : y + h));
       if (o === 'R') { ctx.translate(x + h, y); ctx.rotate(Math.PI / 2); }
       else if (o === 'I') { ctx.translate(x + w, y + h); ctx.rotate(Math.PI); }
       else if (o === 'B') { ctx.translate(x, y + w); ctx.rotate(-Math.PI / 2); }
@@ -130,7 +162,16 @@ export async function renderZpl(zpl, opts = {}) {
         case 'FO': st.fo = [+a[0] || 0, +a[1] || 0]; st.ft = false; break;
         case 'FT': st.fo = [+a[0] || 0, +a[1] || 0]; st.ft = true; break;
         case 'CF': { const hh = +a[1] || st.cf.h; st.cf = { h: hh, w: +a[2] || hh }; st.font = { ...st.cf, o: st.fw }; break; }
-        case 'A': { const o = (a[0] || 'N').slice(-1).toUpperCase(); const hh = +a[1] || st.cf.h; st.font = { h: hh, w: +a[2] || hh, o: 'NRIB'.includes(o) ? o : st.fw }; break; }
+        case 'A': {
+          const name = (a[0] || '0')[0].toUpperCase();
+          const o = (a[0] || 'N').length > 1 ? a[0].slice(-1).toUpperCase() : st.fw;
+          const bm = BITMAP_FONTS[name];
+          const scale = dpmm >= 11 ? 1.5 : 1;
+          const hh = +a[1] || (bm ? Math.round(bm[0] * scale) : st.cf.h);
+          const ww = +a[2] || (bm ? Math.round(bm[1] * scale * (hh / Math.round(bm[0] * scale))) : hh);
+          st.font = { h: hh, w: ww, o: 'NRIB'.includes(o) ? o : st.fw, bitmap: !!bm };
+          break;
+        }
         case 'FW': st.fw = (a[0] || 'N').toUpperCase(); break;
         case 'BY': st.by = { w: +a[0] || st.by.w, r: +a[1] || st.by.r, h: +a[2] || st.by.h }; break;
         case 'FB': st.fb = { w: +a[0] || 0, lines: +a[1] || 1, spacing: +a[2] || 0, j: (a[3] || 'L').toUpperCase() }; break;
@@ -138,7 +179,9 @@ export async function renderZpl(zpl, opts = {}) {
         case 'FH': st.fh = t.arg[0] || '_'; break;
         case 'BC': st.bc = { type: 'BC', o: (a[0] || st.fw).toUpperCase(), h: +a[1] || st.by.h, hr: (a[2] || 'Y').toUpperCase() !== 'N', above: (a[3] || 'N').toUpperCase() === 'Y' }; break;
         case 'B2': st.bc = { type: 'B2', o: (a[0] || st.fw).toUpperCase(), h: +a[1] || st.by.h, hr: (a[2] || 'Y').toUpperCase() !== 'N' }; break;
-        case 'BX': case 'BQ': case 'B7': case 'BD': case 'B0': case 'BO': st.bc = { type: t.code, o: (a[0] || 'N').toUpperCase(), h: +a[1] || 4, mag: +a[1] || 4 }; break;
+        case 'BX': st.bc = { type: 'BX', o: (a[0] || st.fw).toUpperCase(), mod: +a[1] || 4, cols: +a[3] || 0 }; break;
+        case 'BQ': st.bc = { type: 'BQ', o: 'N', mag: +a[2] || 4 }; break;
+        case 'B7': case 'BD': case 'B0': case 'BO': st.bc = { type: t.code, o: (a[0] || 'N').toUpperCase(), h: +a[1] || 4, mag: +a[1] || 4 }; break;
         case 'BE': case 'B3': case 'BU': st.bc = { type: t.code, o: (a[0] || 'N').toUpperCase(), h: +a[1] || st.by.h, hr: true }; break;
         case 'GB': {
           const th = +a[2] || 1, w = Math.max(+a[0] || th, th), hh = Math.max(+a[1] || th, th);
@@ -194,6 +237,15 @@ export async function renderZpl(zpl, opts = {}) {
                 const w = data.length * 11 * st.by.w;
                 draw(() => { ctx.globalAlpha = .55; for (let x = 0; x < w; x += st.by.w * 2) ctx.fillRect(x, 0, st.by.w, b.h); ctx.globalAlpha = 1; }, w, b.h, b.o);
               }
+            } else if (b.type === 'BX' && (() => {
+              try {
+                const sym = dataMatrix(new TextEncoder().encode(data), { minSize: b.cols });
+                const m = b.mod;
+                draw(() => { for (let r = 0; r < sym.rows; r++) for (let c = 0; c < sym.cols; c++) if (sym.dark(r, c)) ctx.fillRect(c * m, r * m, m, m); }, sym.cols * m, sym.rows * m, b.o);
+                return true;
+              } catch { return false; }
+            })()) {
+              // DataMatrix gezeichnet
             } else {
               // 2D-Code: Platzhalter in ungefährer Größe
               const size = Math.max(80, Math.round(Math.sqrt(data.length) * (b.mag || 4) * 5));
@@ -246,7 +298,13 @@ export async function renderZpl(zpl, opts = {}) {
         default: break;
       }
     }
-    canvases.push(cv);
+    // ohne ^LL: auf den Inhalt kürzen (sonst bleibt unten eine leere halbe Seite)
+    if (!hasLL && maxY > 0 && maxY + 2 * dpmm < cv.height) {
+      const cut = document.createElement('canvas');
+      cut.width = cv.width; cut.height = Math.ceil(maxY + 2 * dpmm);
+      cut.getContext('2d').drawImage(cv, 0, 0);
+      canvases.push(cut);
+    } else canvases.push(cv);
   }
   return canvases;
 }

@@ -1,6 +1,6 @@
 {
   "name": "versandzentrale",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Multi-Carrier-Versandsoftware im Browser: Versandmaske, Labeldruck (ZPL/PDF), Tagesabschluss, Verladekontrolle, Statistik und Admin. DHL und GLS als erste Frachtführer.",
   "type": "module",
   "private": true,
