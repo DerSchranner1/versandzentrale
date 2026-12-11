@@ -85,10 +85,12 @@ export function modal(title, body, { wide = false, buttons = [], onClose } = {})
 
 export function confirmDlg(text, { ok = 'OK', danger = false } = {}) {
   return new Promise(res => {
-    modal('Bitte bestätigen', h('p', text), { buttons: [
-      { label: 'Abbrechen', onClick: (c) => { c(); res(false); } },
-      { label: ok, cls: danger ? 'danger' : 'primary', onClick: (c) => { c(); res(true); } },
-    ], onClose: () => res(false) });
+    // Antwort zuerst festlegen: Schließen löst onClose aus, das sonst als „Abbrechen“ zählen würde
+    let answer = false;
+    modal('Bitte bestätigen', h('p', { style: { whiteSpace: 'pre-line' } }, text), { buttons: [
+      { label: 'Abbrechen', onClick: (c) => { answer = false; c(); } },
+      { label: ok, cls: danger ? 'danger' : 'primary', onClick: (c) => { answer = true; c(); } },
+    ], onClose: () => res(answer) });
   });
 }
 

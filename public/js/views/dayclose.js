@@ -54,16 +54,28 @@ export async function render(root) {
     ), { wide: true });
   }
 
+  let busy = false;
   async function run(ids, text) {
     if (!ids.length) { toast('Bitte Konten markieren'); return; }
+    if (busy) { toast('Tagesabschluss läuft noch …'); return; }
     if (!await confirmDlg(`Tagesabschluss durchführen?\n${text}\nDanach können diese Sendungen nicht mehr storniert werden.`, { ok: 'Abschließen' })) return;
-    const r = await post('/dayclose', { accountIds: ids, stationId: state.stationId, print: true });
-    for (const x of r.results) {
-      if (x.ok) { toast(`Abschluss Nr. ${x.close.id}: ${x.close.shipment_count} Sendung(en) – ${x.close.message || 'OK'}`, x.close.status === 'ok' ? 'ok' : 'warn', 6000); await handlePrintResults(x.print); }
-      else toast(x.error, 'err', 8000);
+    busy = true;
+    const buttons = [...root.querySelectorAll('button')].filter(b => /abschließen/i.test(b.textContent));
+    buttons.forEach(b => { b.disabled = true; b.dataset.label = b.textContent; b.textContent = 'Läuft …'; });
+    try {
+      const r = await post('/dayclose', { accountIds: ids, stationId: state.stationId, print: true });
+      for (const x of r.results) {
+        if (x.ok) { toast(`Abschluss Nr. ${x.close.id}: ${x.close.shipment_count} Sendung(en) – ${x.close.message || 'OK'}`, x.close.status === 'ok' ? 'ok' : 'warn', 6000); await handlePrintResults(x.print); }
+        else toast(x.error, 'err', 10000);
+      }
+    } catch (e) {
+      toast(`Tagesabschluss fehlgeschlagen: ${e.message}`, 'err', 10000);
+    } finally {
+      busy = false;
+      buttons.forEach(b => { b.disabled = false; b.textContent = b.dataset.label; });
+      selected.clear();
+      load();
     }
-    selected.clear();
-    load();
   }
 
   clear(root, h('div.page',

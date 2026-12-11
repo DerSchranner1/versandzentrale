@@ -4,6 +4,12 @@ Neue Versionen kommen als Pull Request auf GitHub (Branch → PR → Merge nach 
 
 Versionsschema: `Haupt.Funktion.Korrektur` – Korrektur (0.2.**1**) = Fehlerbehebung, Funktion (0.**3**.0) = neue Funktionen, beides ohne Handarbeit beim Upgrade (Datenbank passt sich beim Start an).
 
+## 0.2.3 – 11.12.2026
+
+**Behoben**
+- Bestätigungsdialoge wirkten nicht: Ein Klick auf den Bestätigen-Knopf zählte als „Abbrechen“. Betroffen waren u. a. Tagesabschluss („Abschließen“), Sendung stornieren, Ladung abschließen und Löschen.
+- Tagesabschluss: Der Knopf zeigt „Läuft …“, solange abgeschlossen und übertragen wird, und Fehler erscheinen als Meldung statt still zu scheitern.
+
 ## 0.2.2 – 11.12.2026
 
 **Behoben**
