@@ -17,7 +17,7 @@ import { hasPdftoppm } from '../docs/zpl.js';
 import { audit } from '../log.js';
 import { setupStatus } from '../services/setup.js';
 import * as mcp from '../mcp.js';
-import { VERSION } from '../version.js';
+import { VERSION, gitCommit, STARTED_COMMIT, STARTED_AT } from '../version.js';
 import { str } from '../util.js';
 import { listRanges, saveRange } from '../services/numbers.js';
 import { importRouting, routingInfo } from '../carriers/dpd/routing.js';
@@ -320,7 +320,7 @@ export function registerAdmin(r) {
     return {
       node: process.version, platform: `${os.type()} ${os.release()}`, hostname: os.hostname(), uptimeSec: Math.round(process.uptime()),
       dataDir: config.dataDir, dbSize, counts, pdftoppm: await hasPdftoppm(), memoryMb: Math.round(process.memoryUsage().rss / 1048576),
-      version: VERSION, schema: q.get('PRAGMA user_version').user_version, programDir: ROOT, commit: gitCommit(),
+      version: VERSION, startedCommit: STARTED_COMMIT, startedAt: STARTED_AT, schema: q.get('PRAGMA user_version').user_version, programDir: ROOT, commit: gitCommit(),
     };
   });
   r.get('/api/v1/admin/backup', A, ({ user, res }) => {
@@ -333,17 +333,3 @@ export function registerAdmin(r) {
   });
 }
 
-/** Aktueller Git-Stand des Programmordners (ohne git aufzurufen) – für die Upgrade-Hilfe */
-function gitCommit() {
-  try {
-    const head = fs.readFileSync(path.join(ROOT, '.git', 'HEAD'), 'utf8').trim();
-    if (!head.startsWith('ref:')) return { hash: head.slice(0, 7) };
-    const ref = head.slice(4).trim();
-    let hash = null;
-    try { hash = fs.readFileSync(path.join(ROOT, '.git', ref), 'utf8').trim(); } catch {
-      const packed = fs.readFileSync(path.join(ROOT, '.git', 'packed-refs'), 'utf8').split('\n').find(l => l.endsWith(' ' + ref));
-      hash = packed?.split(' ')[0] || null;
-    }
-    return { branch: ref.replace('refs/heads/', ''), hash: hash?.slice(0, 7) || null };
-  } catch { return null; }
-}
