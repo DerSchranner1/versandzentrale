@@ -5,6 +5,7 @@
 import { q, tx, setSetting, getSetting } from '../../db.js';
 const getInfo = () => getSetting('dpd_routing', {});
 import { CarrierError } from '../http.js';
+import { VERSION, STARTED_COMMIT, STARTED_AT, gitCommit } from '../../version.js';
 
 // Feldreihenfolge laut Spezifikation – nur genutzt, falls in der Datei keine #DEF-Zeile steht
 const DOC_FIELDS = {
@@ -133,21 +134,32 @@ function pcIn(pc, begin, end) {
   return pc >= begin && pc <= e;
 }
 
-/** Service in einer Liste wie „0101,0136“, „101“, „S101“ oder „0101-0109“ – führende Nullen zählen nicht (DPD schreibt 4-stellig) */
-const codeNum = (c) => Number(String(c).replace(/^S/i, ''));
+/** Service in einer Liste wie „0101,0136“, „101“, „S101“ oder „0101-0109“. Es zählen nur die Ziffern (führende Nullen egal,
+ *  beliebige Trennzeichen – auch unsichtbare Zeichen aus der Datei stören nicht). */
+const codeNum = (c) => Number(String(c).replace(/\D/g, '')) || 0;
 function codeIn(list, code) {
   const want = codeNum(code);
-  for (const raw of String(list || '').toUpperCase().split(/[^0-9A-Z-]+/).filter(Boolean)) {
-    const tok = raw.replace(/^S/, '');
-    const range = /^(\d+)-(\d+)$/.exec(tok);
-    if (range && want >= Number(range[1]) && want <= Number(range[2])) return true;
-    if (/^\d+$/.test(tok) && Number(tok) === want) return true;
+  if (!want) return false;
+  for (const tok of String(list || '').match(/\d+(?:\s*-\s*\d+)?/g) || []) {
+    const [a, b] = tok.split(/\s*-\s*/).map(Number);
+    if (b !== undefined ? (want >= a && want <= b) : a === want) return true;
   }
   return false;
 }
 const serviceMatch = (row, code) => (!row.socodes && !row.soascodes) || codeIn(row.socodes, code);
 const specificity = (r) => (r.begin_pc ? 1e9 - ((Number.parseInt(r.end_pc || r.begin_pc, 36) - Number.parseInt(r.begin_pc, 36)) || 0) : 0);
 const best = (rows) => rows.sort((a, b) => (b.priority - a.priority) || (specificity(b) - specificity(a)))[0];
+
+/** Alle Routen, deren PLZ-Bereich passt (Service noch egal) – über den Index (Land, breit/schmal, PLZ-Beginn) */
+function routeRowsByPlz(codes, pc) {
+  const ph = codes.map(() => '?').join(',');
+  return [
+    // breite/allgemeine Bereiche (auch ohne PLZ) – wenige Zeilen
+    ...q.all(`SELECT * FROM dpd_geo_routes WHERE country IN (${ph}) AND wide = 1 AND begin_pc <= ? AND (end_pc >= ? OR end_pc = '')`, ...codes, pc, pc),
+    // schmale numerische Bereiche
+    ...(pc && /^\d+$/.test(pc) ? q.all(`SELECT * FROM dpd_geo_routes WHERE country IN (${ph}) AND wide = 0 AND begin_pc BETWEEN ? AND ? AND (end_pc >= ? OR (end_pc = '' AND begin_pc = ?))`, ...codes, String(Math.max(0, Number(pc) - WIDE)).padStart(pc.length, '0'), pc, pc, pc) : []),
+  ].filter(r => pcIn(pc, r.begin_pc, r.end_pc));
+}
 
 /** Route nach GeoRouting-Spezifikation (Abschnitt Routing-Algorithmus) */
 export function geoRoute(info, { sendingDepot, serviceCode, country, postalCode, shipDate }) {
@@ -168,17 +180,20 @@ export function geoRoute(info, { sendingDepot, serviceCode, country, postalCode,
   const pc = pcNorm(postalCode);
   if (!pc && !cRow.no_postcode) throw new CarrierError('DPD: Postleitzahl fehlt');
   const ph = codes.map(() => '?').join(',');
-  // Bereichssuche: Kandidaten über den Index (Land, PLZ-Beginn) – rückwärts ab der PLZ, Ende muss ≥ PLZ sein
-  const cand = [
-    // breite/allgemeine Bereiche (auch ohne PLZ) – wenige Zeilen
-    ...q.all(`SELECT * FROM dpd_geo_routes WHERE country IN (${ph}) AND wide = 1 AND begin_pc <= ? AND (end_pc >= ? OR end_pc = '')`, ...codes, pc, pc),
-    // schmale numerische Bereiche über den Index eingrenzen
-    ...(pc && /^\d+$/.test(pc) ? q.all(`SELECT * FROM dpd_geo_routes WHERE country IN (${ph}) AND wide = 0 AND begin_pc BETWEEN ? AND ? AND (end_pc >= ? OR (end_pc = '' AND begin_pc = ?))`, ...codes, String(Math.max(0, Number(pc) - WIDE)).padStart(pc.length, '0'), pc, pc, pc) : []),
-  ].filter(r => pcIn(pc, r.begin_pc, r.end_pc) && serviceMatch(r, code));
+  const cand = routeRowsByPlz(codes, pc).filter(r => serviceMatch(r, code));
   // Routen der eigenen Geschäftseinheit (BU des Versanddepots) haben Vorrang vor denen anderer BUs
   const own = dep.bu ? cand.filter(x => !x.bu || x.bu === dep.bu) : [];
-  const r = best(own.length ? own : cand);
-  if (!r) throw new CarrierError(`DPD: keine Route für ${cc}-${postalCode} mit Service ${code} – Details unter Einstellungen → Offline & EDI → „Route testen“`);
+  let r = best(own.length ? own : cand);
+  if (!r) {
+    // Sicherheitsnetz: ohne Index alle Routen des Landes prüfen (falls Bereiche in der Datei anders aufgebaut sind)
+    const all = q.all(`SELECT * FROM dpd_geo_routes WHERE country IN (${ph})`, ...codes).filter(x => pcIn(pc, x.begin_pc, x.end_pc) && serviceMatch(x, code));
+    const allOwn = dep.bu ? all.filter(x => !x.bu || x.bu === dep.bu) : [];
+    r = best(allOwn.length ? allOwn : all);
+  }
+  if (!r) {
+    const byPlz = routeRowsByPlz(codes, pc);
+    throw new CarrierError(`DPD: keine Route für ${cc}-${postalCode} mit Service ${code} (${byPlz.length} Routen zur PLZ, keine mit diesem Service) – Details unter Einstellungen → Offline & EDI → „Route testen“`);
+  }
   const dDep = q.get('SELECT * FROM dpd_depots WHERE depot = ?', r.d_depot);
   const bu = r.bu ? q.get('SELECT * FROM dpd_bu WHERE code = ?', r.bu) : null;
   // O-Sort: Routingort passt auf Versanddepot (D), BU (B), Versandland (C) oder ist leer
@@ -209,7 +224,8 @@ export function geoDiagnose({ country, postalCode, serviceCode, sendingDepot }) 
   const near = pc ? q.all(`SELECT * FROM dpd_geo_routes WHERE country IN (${ph}) AND begin_pc <= ? ORDER BY begin_pc DESC LIMIT 400`, ...codes, pc) : [];
   const matching = [...q.all(`SELECT * FROM dpd_geo_routes WHERE country IN (${ph}) AND (begin_pc = '' OR begin_pc IS NULL)`, ...codes), ...near]
     .filter(r => pcIn(pc, r.begin_pc, r.end_pc));
-  const row = (r) => ({ bu: r.bu, country: r.country, trade: r.trade_status, from: r.begin_pc, to: r.end_pc, socodes: r.socodes, soascodes: r.soascodes, priority: r.priority, dDepot: r.d_depot, sSort: r.s_sort, dSort: r.d_sort, serviceOk: serviceMatch(r, code) });
+  const foundIds = new Set(routeRowsByPlz(codes, pc).map(r => r.id));
+  const row = (r) => ({ found: foundIds.has(r.id), bu: r.bu, country: r.country, trade: r.trade_status, from: r.begin_pc, to: r.end_pc, socodes: r.socodes, soascodes: r.soascodes, priority: r.priority, dDepot: r.d_depot, sSort: r.s_sort, dSort: r.d_sort, serviceOk: serviceMatch(r, code) });
   const byPlz = matching.length;
   let result = null, error = null;
   try { result = geoRoute(getInfo(), { sendingDepot, serviceCode: code, country: cc, postalCode, shipDate: null }); } catch (e) { error = e.message; }
@@ -218,6 +234,6 @@ export function geoDiagnose({ country, postalCode, serviceCode, sendingDepot }) 
     services: q.all('SELECT code, text, mark FROM dpd_services ORDER BY code LIMIT 60'),
     routesForCountry: total, countryValues, matching: matching.slice(0, 40).map(row), sample: near.slice(0, 8).map(row),
     sendingDepot: q.get('SELECT depot, depot_str, name1, city, bu FROM dpd_depots WHERE depot = ? OR depot_str = ?', String(sendingDepot || ''), String(sendingDepot || '')),
-    result, error, flagNoPostcode: !!cRow?.no_postcode, code, matchingCount: byPlz, 
+    result, error, flagNoPostcode: !!cRow?.no_postcode, code, codeNum: codeNum(code), matchingCount: byPlz, server: { version: VERSION, startedCommit: STARTED_COMMIT, startedAt: STARTED_AT, nowCommit: gitCommit() },
   };
 }
