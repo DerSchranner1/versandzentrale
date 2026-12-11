@@ -199,3 +199,29 @@ test('GeoRouting-Diagnose zeigt passende PLZ-Bereiche und Services', async () =>
   assert.ok(d.matching.some(r => r.serviceOk === false));
   assert.equal(d.service.code, '101');
 });
+
+test('GeoRouting wie bei DPD Deutschland: 4-stellige Servicecodes, 7-stellige Depots, eigene BU zuerst', () => {
+  const file = [
+    '#FILE;bu_customerfile_26120701_B001_1;', '#VERSION;26120701;',
+    '#DEF:GEOROUTING:VERSION;VERSIONNUMBER;VALIDFROM;VALIDTO;BARCODEID;;',
+    '#DEF:GEOROUTING:COUNTRY;COUNTRYCODE;ISONUMCOUNTRYCODE;ISOALPHA3COUNTRYCODE;DESTINATIONLANGUAGES;FLAGPOSTCODENO;POSTCODEPATTERN;;',
+    '#DEF:GEOROUTING:SOCODE;SOCODE;SERVICETEXT;SERVICEMARK;ELEMENTCODES;ASCODENEEDED;;',
+    '#DEF:GEOROUTING:CUSTOMERROUTE;BUCODE;DESTINATIONCOUNTRYCODE;TRADESTATUS;BEGINPOSTCODE;ENDPOSTCODE;SOCODES;SOASCODES;PRIORITY;DDEPOT;SSORT;PARTNERCODE;DSORT;;',
+    '#DEF:GEOROUTING:DEPOTS;GEOPOSTDEPOTNUMBER;DEPOTSTR;IATALIKECODE;GROUPID;COMPANYNAME;COMPANYNAME2;STREET;PROPNUM;ADDRESS2;ADDRESS3;FLOOR;BUILDING;COUNTRYCODE;STATE;POSTCODE;CITYNAME;PHONE;FAX;MAIL;WEB;BUCODE;;',
+    'VERSION;26120701;20261207;20261231;3;', 'COUNTRY;DE;276;DEU;DE;0;NNNNN;', 'SOCODE;101;D;;;N;', 'SOCODE;0340;HOME;;;N;',
+    'CUSTOMERROUTE;037;DE;;;;0340,0101;;82;0370900;PWAY;;HOM;',
+    'CUSTOMERROUTE;001;DE;;85360;85368;;0262AA02,0263AA02;39;0010193;;;M398;',
+    'CUSTOMERROUTE;001;DE;;85360;85368;0101,0102,0105,0136,0340;;39;0010193;;;M398;',
+    'CUSTOMERROUTE;001;DE;;85360;85368;0350,0351,0795;;48;0010992;;;;',
+    'DEPOTS;0010163;0163;;;DPD Deutschland GmbH Aschaffenburg;;;;;;;;DE;;63741;Aschaffenburg;;;;;001;',
+    'DEPOTS;0010193;0193;;;DPD Deutschland GmbH Eching;;;;;;;;DE;;85386;Eching;;;;;001;',
+    '#END;',
+  ].join('\r\n');
+  routing.importRouting(zip({ bu_customerfile: Buffer.from(file, 'utf8').toString('latin1') }));
+  const r = routing.route({ sendingDepot: '0163', serviceCode: '101', country: 'DE', postalCode: '85368', shipDate: '2026-12-11' });
+  assert.equal(r.dDepot, '0010193');
+  assert.equal(r.dDepotStr, '0193');
+  assert.equal(r.dSort, 'M398');
+  assert.equal(r.serviceText, 'D');
+  assert.equal(routing.route({ sendingDepot: '0010163', serviceCode: '340', country: 'DE', postalCode: '85368', shipDate: '2026-12-11' }).dDepot, '0010193', 'eigene BU 001 vor BU 037');
+});

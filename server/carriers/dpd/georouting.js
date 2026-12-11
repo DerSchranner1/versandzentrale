@@ -133,13 +133,15 @@ function pcIn(pc, begin, end) {
   return pc >= begin && pc <= e;
 }
 
-/** Service in einer Liste wie „101,136“, „101-109“, „S101“ oder „101109“ (Bereich) */
+/** Service in einer Liste wie „0101,0136“, „101“, „S101“ oder „0101-0109“ – führende Nullen zählen nicht (DPD schreibt 4-stellig) */
+const codeNum = (c) => Number(String(c).replace(/^S/i, ''));
 function codeIn(list, code) {
+  const want = codeNum(code);
   for (const raw of String(list || '').toUpperCase().split(/[^0-9A-Z-]+/).filter(Boolean)) {
-    const tok = raw.replace(/^S/i, '');
-    const range = /^(\d{3})-?(\d{3})$/.exec(tok);
-    if (range && code >= range[1] && code <= range[2]) return true;
-    if (tok === code) return true;
+    const tok = raw.replace(/^S/, '');
+    const range = /^(\d+)-(\d+)$/.exec(tok);
+    if (range && want >= Number(range[1]) && want <= Number(range[2])) return true;
+    if (/^\d+$/.test(tok) && Number(tok) === want) return true;
   }
   return false;
 }
@@ -159,7 +161,7 @@ export function geoRoute(info, { sendingDepot, serviceCode, country, postalCode,
   const dep = q.get('SELECT * FROM dpd_depots WHERE depot = ? OR depot_str = ?', String(sendingDepot), String(sendingDepot));
   if (!dep) throw new CarrierError(`DPD: Versanddepot ${sendingDepot} nicht in der Routendatenbank`);
   const code = String(serviceCode).padStart(3, '0');
-  const svc = q.get('SELECT * FROM dpd_services WHERE code = ?', code);
+  const svc = q.get("SELECT * FROM dpd_services WHERE code = ? OR (ltrim(code, '0') = ltrim(?, '0') AND ltrim(?, '0') <> '') ORDER BY length(code) DESC", code, code, code);
   if (!svc) throw new CarrierError(`DPD: Servicecode (SOCode) ${code} unbekannt`);
   const pc = cRow.no_postcode ? '' : pcNorm(postalCode);
   if (!pc && !cRow.no_postcode) throw new CarrierError('DPD: Postleitzahl fehlt');
@@ -171,7 +173,9 @@ export function geoRoute(info, { sendingDepot, serviceCode, country, postalCode,
     // schmale numerische Bereiche über den Index eingrenzen
     ...(pc && /^\d+$/.test(pc) ? q.all(`SELECT * FROM dpd_geo_routes WHERE country IN (${ph}) AND wide = 0 AND begin_pc BETWEEN ? AND ? AND (end_pc >= ? OR (end_pc = '' AND begin_pc = ?))`, ...codes, String(Math.max(0, Number(pc) - WIDE)).padStart(pc.length, '0'), pc, pc, pc) : []),
   ].filter(r => pcIn(pc, r.begin_pc, r.end_pc) && serviceMatch(r, code));
-  const r = best(cand);
+  // Routen der eigenen Geschäftseinheit (BU des Versanddepots) haben Vorrang vor denen anderer BUs
+  const own = dep.bu ? cand.filter(x => !x.bu || x.bu === dep.bu) : [];
+  const r = best(own.length ? own : cand);
   if (!r) throw new CarrierError(`DPD: keine Route für ${cc}-${postalCode} mit Service ${code} – Details unter Einstellungen → Offline & EDI → „Route testen“`);
   const dDep = q.get('SELECT * FROM dpd_depots WHERE depot = ?', r.d_depot);
   const bu = r.bu ? q.get('SELECT * FROM dpd_bu WHERE code = ?', r.bu) : null;
@@ -207,7 +211,7 @@ export function geoDiagnose({ country, postalCode, serviceCode, sendingDepot }) 
   let result = null, error = null;
   try { result = geoRoute(getInfo(), { sendingDepot, serviceCode: code, country: cc, postalCode, shipDate: null }); } catch (e) { error = e.message; }
   return {
-    country: cRow, service: q.get('SELECT * FROM dpd_services WHERE code = ?', code), serviceCount: q.get('SELECT COUNT(*) AS n FROM dpd_services').n,
+    country: cRow, service: q.get("SELECT * FROM dpd_services WHERE code = ? OR (ltrim(code, '0') = ltrim(?, '0') AND ltrim(?, '0') <> '')", code, code, code), serviceCount: q.get('SELECT COUNT(*) AS n FROM dpd_services').n,
     services: q.all('SELECT code, text, mark FROM dpd_services ORDER BY code LIMIT 60'),
     routesForCountry: total, countryValues, matching: matching.slice(0, 40).map(row), sample: near.slice(0, 8).map(row),
     sendingDepot: q.get('SELECT depot, depot_str, name1, city, bu FROM dpd_depots WHERE depot = ? OR depot_str = ?', String(sendingDepot || ''), String(sendingDepot || '')),

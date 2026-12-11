@@ -76,7 +76,7 @@ export function buildFile(o) {
       SNAME1: clean(sh.name1, 35), SNAME2: clean(sh.name2, 35), SSTREET: clean(sh.street, 35), SHOUSENO: clean(sh.houseNo, 8), SCOUNTRYN: s.shipperCountryNum,
       SPOSTAL: clean(sh.postalCode, 9).replace(/\s/g, ''), SCITY: clean(sh.city, 35), SCONTACT: clean(sh.contact, 35), SPHONE: clean(sh.phone, 30), SEMAIL: clean(sh.email, 50),
       CDATE: cdate, CTIME: ctime, CUSER: clean(o.user, 20), HARDWARE: 'K',
-      RDEPOT: s.route?.dDepot, OSORT: s.route?.oSort, RCUSTID: clean(c.customerNo, 20),
+      RDEPOT: s.route?.dDepotStr || s.route?.dDepot, OSORT: s.route?.oSort, RCUSTID: clean(c.customerNo, 20),
       RNAME1: clean(c.name1, 35), RNAME2: clean(c.name2, 35), RSTREET: clean(c.street, 35), RHOUSENO: clean(c.houseNo, 8), RCOUNTRYN: s.consigneeCountryNum, RSTATE: clean(c.state, 2),
       RPOSTAL: clean(c.postalCode, 9).replace(/\s/g, ''), RCITY: clean(c.city, 35), RCONTACT: clean(c.contact || c.name3, 35), RPHONE: clean(c.phone, 30), REMAIL: clean(c.email, 50),
       RCOMMENT: clean(c.addressExtra, 70), MPSSERVICE: s.serviceCode, MPSSDATE: ymd(s.shipDate), ROUTINGPLANVERSION: s.route?.version,
