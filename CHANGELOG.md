@@ -4,6 +4,13 @@ Neue Versionen kommen als Pull Request auf GitHub (Branch → PR → Merge nach 
 
 Versionsschema: `Haupt.Funktion.Korrektur` – Korrektur (0.2.**1**) = Fehlerbehebung, Funktion (0.**3**.0) = neue Funktionen, beides ohne Handarbeit beim Upgrade (Datenbank passt sich beim Start an).
 
+## 0.2.2 – 11.12.2026
+
+**Behoben**
+- DPD GeoRouting robuster: Servicecodes werden nur über die Ziffern verglichen (Trennzeichen egal), Sicherheitsnetz ohne Index, Fehlermeldung nennt die Anzahl Routen zur PLZ
+- „Route testen“ zeigt, welche Programmversion geantwortet hat (Version, Git-Stand beim Start) und warnt, wenn nach `git pull` noch nicht neu gestartet wurde; ebenso *Einstellungen → System*
+- API-Antworten werden vom Browser nicht mehr zwischengespeichert
+
 ## 0.2.1 – 11.12.2026
 
 **Behoben**
@@ -27,9 +34,6 @@ Versionsschema: `Haupt.Funktion.Korrektur` – Korrektur (0.2.**1**) = Fehlerbeh
 
 **Behoben**
 - DPD GeoRouting: Route wurde nicht gefunden – PLZ wurde bei gesetztem Länderkennzeichen „FlagPostCodeNo“ verworfen; 4-stellige Servicecodes (0101); Routen der eigenen Geschäftseinheit haben Vorrang; kurze Depotnummer in MPSEXPDATA
-- DPD GeoRouting robuster: Servicecodes werden nur über die Ziffern verglichen (Trennzeichen egal), Sicherheitsnetz ohne Index, Fehlermeldung nennt die Anzahl Routen zur PLZ
-- „Route testen“ zeigt, welche Programmversion geantwortet hat (Version, Git-Stand beim Start) und warnt, wenn nach `git pull` noch nicht neu gestartet wurde; ebenso *Einstellungen → System*
-- API-Antworten werden vom Browser nicht mehr zwischengespeichert
 - DPD-Routendatenbank: Dateien im ZIP werden nach Inhalt erkannt (auch „customerfile“)
 
 ## 0.1.0 – 09.12.2026
