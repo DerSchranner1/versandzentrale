@@ -225,3 +225,9 @@ test('GeoRouting wie bei DPD Deutschland: 4-stellige Servicecodes, 7-stellige De
   assert.equal(r.serviceText, 'D');
   assert.equal(routing.route({ sendingDepot: '0010163', serviceCode: '340', country: 'DE', postalCode: '85368', shipDate: '2026-12-11' }).dDepot, '0010193', 'eigene BU 001 vor BU 037');
 });
+
+test('GeoRouting: PLZ wird auch genutzt, wenn das Land das Kennzeichen FlagPostCodeNo trägt', () => {
+  db.q.run("UPDATE dpd_countries SET no_postcode = 1 WHERE a2 = 'DE'");
+  const r = routing.route({ sendingDepot: '0163', serviceCode: '101', country: 'DE', postalCode: '85368', shipDate: '2026-12-11' });
+  assert.equal(r.dDepotStr, '0193');
+});

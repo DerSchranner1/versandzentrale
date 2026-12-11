@@ -7,6 +7,7 @@ import { HttpError } from '../http.js';
 export const HELP_PAGES = [
   { name: 'schnellstart', title: 'Schnellstart & Installation', file: 'README.md', role: 'leser' },
   { name: 'upgrade', title: 'Upgrade auf eine neue Version', file: 'docs/UPGRADE.md', role: 'admin' },
+  { name: 'aenderungen', title: 'Änderungen (Versionen)', file: 'CHANGELOG.md', role: 'leser' },
   { name: 'auftragsuebernahme', title: 'Auftragsübernahme & Standard-Mapping', file: 'docs/AUFTRAGSUEBERNAHME.md', role: 'leser' },
   { name: 'api', title: 'REST-API', file: 'docs/API.md', role: 'leser' },
   { name: 'ki', title: 'KI-Zugang (MCP)', file: 'docs/KI-MCP.md', role: 'admin' },
