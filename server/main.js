@@ -6,6 +6,7 @@ import * as db from './db.js';
 import { q, getSetting, setSetting } from './db.js';
 import { Router, HttpError, readJson, readBody, sendJson, serveStatic, clientIp } from './http.js';
 import { authenticate, requireRole, ensureAdmin } from './auth.js';
+import { handleMcp } from './mcp.js';
 import { log } from './log.js';
 import { registerCore } from './api/core.js';
 import { registerAdmin } from './api/admin.js';
@@ -78,6 +79,7 @@ export function createApp() {
     const url = new URL(req.url, 'http://localhost');
     const ip = clientIp(req, config.trustProxy);
     try {
+      if (url.pathname === '/mcp' || url.pathname.startsWith('/mcp/')) return await handleMcp(req, res, url, ip);
       if (url.pathname.startsWith('/api/')) {
         const m = router.match(req.method, url.pathname);
         if (!m) throw new HttpError(404, 'Unbekannte API-Route');

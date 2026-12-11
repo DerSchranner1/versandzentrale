@@ -64,7 +64,7 @@ export async function render(root) {
             : h('div.small.muted', 'Noch keine zugestellten Sendungen – der Zustellstatus wird automatisch abgefragt (Einstellungen → Sendungsstatus).'))),
           h('div.panel', h('div.panel-h', h('h2', 'Benutzer & Quellen')), h('div.panel-b.grid.g2',
             simpleTable(['Benutzer', 'Sendungen', 'Packstücke'], d.byUser.map(r => [r.user, r.n, r.parcels])),
-            simpleTable(['Quelle', 'Sendungen'], d.bySource.map(r => [{ dialog: 'Versandmaske', api: 'REST-API', stapel: 'Stapeldruck', hotfolder: 'Hotfolder', datenbank: 'Datenbank-Schnittstelle', import: 'Import' }[r.source] || r.source, r.n])))),
+            simpleTable(['Quelle', 'Sendungen'], d.bySource.map(r => [{ dialog: 'Versandmaske', api: 'REST-API', stapel: 'Stapeldruck', ki: 'KI (MCP)', hotfolder: 'Hotfolder', datenbank: 'Datenbank-Schnittstelle', import: 'Import' }[r.source] || r.source, r.n])))),
           h('div.panel', h('div.panel-h', h('h2', 'Schnittstellen zu den Frachtführern')), h('div.panel-b', d.api.length
             ? simpleTable(['Frachtführer', 'Aufrufe', 'Fehler', 'Fehlerquote', 'Ø Antwortzeit'], d.api.map(r => [r.carrierName, r.calls, r.errors, `${nf(r.errors / r.calls * 100, 1)} %`, `${r.avgMs} ms`]))
             : h('div.small.muted', 'Keine Aufrufe im Zeitraum (Simulationsmodus ruft keine Schnittstellen auf).')))),

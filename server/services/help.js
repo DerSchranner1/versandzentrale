@@ -9,6 +9,7 @@ export const HELP_PAGES = [
   { name: 'upgrade', title: 'Upgrade auf eine neue Version', file: 'docs/UPGRADE.md', role: 'admin' },
   { name: 'auftragsuebernahme', title: 'Auftragsübernahme & Standard-Mapping', file: 'docs/AUFTRAGSUEBERNAHME.md', role: 'leser' },
   { name: 'api', title: 'REST-API', file: 'docs/API.md', role: 'leser' },
+  { name: 'ki', title: 'KI-Zugang (MCP)', file: 'docs/KI-MCP.md', role: 'admin' },
   { name: 'schnittstellen', title: 'Schnittstellen zum Labeldruck', file: 'docs/SCHNITTSTELLEN.md', role: 'leser' },
   { name: 'drucken', title: 'Drucker & Etiketten', file: 'docs/DRUCKEN.md', role: 'leser' },
   { name: 'frachtfuehrer', title: 'Frachtführer, Produkte & Services', file: 'docs/FRACHTFUEHRER.md', role: 'leser' },

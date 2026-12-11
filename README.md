@@ -64,6 +64,10 @@ docker compose up -d
 docker compose logs | grep Passwort
 ```
 
+## KI-Zugang (MCP)
+
+Claude & Co. können über MCP Sendungen suchen, Status und Zustellnachweis abfragen, auswerten und – mit Recht – Sendungen anlegen. Eigene Zugänge mit Rechten unter *Einstellungen → KI-Zugang*; Erreichbarkeit und Verbinden: [docs/KI-MCP.md](docs/KI-MCP.md).
+
 ## Upgrade
 
 Dienst stoppen → Datensicherung (*Einstellungen → System*) plus `data/secret.key` → im Programmordner `git pull` → wieder starten. Datenbank-Änderungen laufen beim Start automatisch. Ausführlich, auch für Docker und bei Problemen: [docs/UPGRADE.md](docs/UPGRADE.md) bzw. *Hilfe & Doku → Upgrade*.

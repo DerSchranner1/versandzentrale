@@ -6,10 +6,11 @@ import { countryList } from '/shared/countries.js';
 import { fieldRequired } from '/shared/required.js';
 import { handlePrintResults } from '../print-client.js';
 import { alertBanner } from '../alerts.js';
+import { mcpSection } from './admin-mcp.js';
 
 const SECTIONS = [
   ['einrichtung', 'Einrichtung'], ['mandanten', 'Mandanten'], ['konten', 'Frachtführer-Konten'], ['drucker', 'Drucker'], ['packplaetze', 'Packplätze'], ['benutzer', 'Benutzer'],
-  ['offline', 'Offline & EDI'], ['schnittstellen', 'Schnittstellen'], ['einstellungen', 'Einstellungen'], ['system', 'System'],
+  ['offline', 'Offline & EDI'], ['schnittstellen', 'Schnittstellen'], ['ki', 'KI-Zugang'], ['einstellungen', 'Einstellungen'], ['system', 'System'],
 ];
 const COUNTRY_OPTS = countryList().map(c => [c.code, `${c.code} – ${c.name}`]);
 const ADDR = (prefix, label) => [
@@ -32,7 +33,7 @@ export async function render(root, params) {
   clear(root, h('div.page',
     h('div.panel', h('div.tabs', SECTIONS.map(([k, l]) => h(`button${k === sec ? '.on' : ''}`, { onclick: () => { location.hash = `#/admin/${k}`; } }, l)))),
     content));
-  const fn = { einrichtung: setupGuide, mandanten: clients, konten: accounts, drucker: printers, packplaetze: stations, benutzer: users, frachtkosten: rates, offline: offlineSection, schnittstellen: interfaces, einstellungen: settings, system }[sec];
+  const fn = { einrichtung: setupGuide, mandanten: clients, konten: accounts, drucker: printers, packplaetze: stations, benutzer: users, frachtkosten: rates, offline: offlineSection, schnittstellen: interfaces, ki: mcpSection, einstellungen: settings, system }[sec];
   await fn(content, params.slice(1));
 }
 

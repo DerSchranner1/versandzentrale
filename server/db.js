@@ -547,6 +547,24 @@ const MIGRATIONS = [
   CREATE TABLE dpd_bu (code TEXT PRIMARY KEY, alpha TEXT, name TEXT, country TEXT);
   CREATE TABLE dpd_network (country TEXT, bu TEXT, code TEXT, name TEXT);
   `,
+  // 7: KI-Zugänge (MCP) – eigene Zugangsdaten mit Rechten je Zugang
+  `
+  CREATE TABLE mcp_clients (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    prefix TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    permissions TEXT NOT NULL DEFAULT '["lesen"]',
+    client_id INTEGER REFERENCES clients(id),
+    allow_ips TEXT,
+    expires_at TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    last_used TEXT, last_ip TEXT, last_tool TEXT,
+    calls INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_by TEXT
+  );
+  `,
 ];
 
 function norm(v) {

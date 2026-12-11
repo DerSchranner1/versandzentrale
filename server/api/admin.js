@@ -16,6 +16,7 @@ import { getMailSettings, saveMailSettings, sendMail } from '../services/mail.js
 import { hasPdftoppm } from '../docs/zpl.js';
 import { audit } from '../log.js';
 import { setupStatus } from '../services/setup.js';
+import * as mcp from '../mcp.js';
 import { str } from '../util.js';
 import { listRanges, saveRange } from '../services/numbers.js';
 import { importRouting, routingInfo } from '../carriers/dpd/routing.js';
@@ -297,6 +298,21 @@ export function registerAdmin(r) {
 
   // --- System -------------------------------------------------------------------
   r.get('/api/v1/admin/setup', A, () => setupStatus());
+  // KI-Zugang (MCP)
+  r.get('/api/v1/admin/mcp', A, () => ({ settings: mcp.mcpSettings(), clients: mcp.listMcpClients(), permissions: mcp.MCP_PERMISSIONS, tools: mcp.ALL_TOOLS, trustProxy: !!config.trustProxy, port: config.port }));
+  r.put('/api/v1/admin/mcp/settings', A, ({ user, body }) => {
+    const cur = mcp.mcpSettings();
+    let publicUrl = String(body.publicUrl ?? cur.publicUrl ?? '').trim().replace(/\/+$/, '');
+    if (publicUrl && !/^https?:\/\/[^\s/]+(\/[^\s]*)?$/.test(publicUrl)) throw badRequest('Öffentliche Adresse als https://… angeben');
+    const next = { enabled: body.enabled !== undefined ? !!body.enabled : cur.enabled, publicUrl, rateLimit: Math.min(1000, Math.max(10, Number(body.rateLimit) || cur.rateLimit || 120)) };
+    setSetting('mcp', next);
+    audit(user, 'mcp.einstellungen', 'settings', null, next);
+    return next;
+  });
+  r.post('/api/v1/admin/mcp/clients', A, ({ user, body }) => mcp.createMcpClient(body, user));
+  r.put('/api/v1/admin/mcp/clients/:id', A, ({ user, params, body }) => mcp.updateMcpClient(+params.id, body, user));
+  r.post('/api/v1/admin/mcp/clients/:id/token', A, ({ user, params }) => mcp.renewMcpToken(+params.id, user));
+  r.delete('/api/v1/admin/mcp/clients/:id', A, ({ user, params }) => { mcp.deleteMcpClient(+params.id, user); return { ok: true }; });
   r.get('/api/v1/admin/system', A, async () => {
     const dbSize = (() => { try { return fs.statSync(config.dbFile).size; } catch { return 0; } })();
     const counts = Object.fromEntries(['shipments', 'parcels', 'documents', 'app_log', 'comm_log', 'audit_log', 'orders', 'addresses'].map(t => [t, q.get(`SELECT COUNT(*) AS n FROM ${t}`).n]));
