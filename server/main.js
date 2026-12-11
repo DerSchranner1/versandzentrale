@@ -86,6 +86,7 @@ export function createApp() {
         if (!m) throw new HttpError(404, 'Unbekannte API-Route');
         if (m.methodNotAllowed) throw new HttpError(405, 'Methode nicht erlaubt');
         const { opts, handler } = m.route;
+        res.setHeader('Cache-Control', 'no-store');
         let user = null;
         try { user = authenticate(req); } catch (e) { if (!opts.public) throw e; }
         const mutating = !['GET', 'HEAD'].includes(req.method);

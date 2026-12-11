@@ -231,3 +231,9 @@ test('GeoRouting: PLZ wird auch genutzt, wenn das Land das Kennzeichen FlagPostC
   const r = routing.route({ sendingDepot: '0163', serviceCode: '101', country: 'DE', postalCode: '85368', shipDate: '2026-12-11' });
   assert.equal(r.dDepotStr, '0193');
 });
+
+test('GeoRouting: Servicecodes mit unsichtbaren/ungewöhnlichen Trennzeichen werden erkannt', () => {
+  db.q.run("UPDATE dpd_geo_routes SET socodes = ? WHERE begin_pc = '85360' AND socodes LIKE '%0101%'", '​0102 , 0101​ ,0105');
+  const r = routing.route({ sendingDepot: '0163', serviceCode: '101', country: 'DE', postalCode: '85368', shipDate: '2026-12-11' });
+  assert.equal(r.dDepotStr, '0193');
+});
